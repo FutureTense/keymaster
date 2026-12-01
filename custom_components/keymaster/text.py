@@ -130,6 +130,17 @@ class KeymasterText(KeymasterEntity, TextEntity):
 
         self._attr_available = True
         self._attr_native_value = self._get_property_value()
+        if (
+            ".code_slots" in self._property
+            and self._kmlock.code_slots
+            and self._code_slot is not None
+            and self._code_slot in self._kmlock.code_slots
+        ):
+            slot = self._kmlock.code_slots[self._code_slot]
+            self._attr_extra_state_attributes = {
+                "in_use": slot.lock_in_use,
+                "pin_unreadable": slot.pin_unreadable,
+            }
         log_value = self._redact_value(self.native_value)
         _LOGGER.debug(
             "[Text handle_coordinator_update] %s: property: %s, value: %s",
