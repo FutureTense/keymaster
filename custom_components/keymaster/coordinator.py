@@ -2140,6 +2140,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             )
             kmlock.code_slots[code_slot_num].synced = Synced.DISCONNECTED
             kmlock.code_slots[code_slot_num].last_code_set_at = utcnow()
+            kmlock.code_slots[code_slot_num].lock_in_use = None
+            kmlock.code_slots[code_slot_num].pin_unreadable = False
+            kmlock.masked_code_slots.discard(code_slot_num)
             self.async_schedule_keymaster_notifications([kmlock.keymaster_config_entry_id])
             return True
 
@@ -2850,7 +2853,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                     if not _is_masked_code(refreshed.code):
                         usercode = refreshed.code
                         kmlock.masked_code_slots.discard(code_slot_num)
-                    else:
+                    elif in_use:
                         kmlock.masked_code_slots.add(code_slot_num)
 
             # Use local PIN if the code is still masked
@@ -2858,6 +2861,8 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             # if the refresh revealed in_use=False, let downstream handling
             # treat the slot as empty.
             if _is_masked_code(usercode) and in_use:
+                km_code_slot.lock_in_use = True
+                km_code_slot.pin_unreadable = True
                 if km_code_slot.pin:
                     _LOGGER.debug(
                         "Lock %s slot %s reports masked code; using local PIN instead",
@@ -2872,6 +2877,20 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                         kmlock.lock_name,
                         code_slot_num,
                     )
+            elif in_use:
+                km_code_slot.lock_in_use = True
+                km_code_slot.pin_unreadable = False
+                kmlock.masked_code_slots.discard(code_slot_num)
+        elif in_use:
+            km_code_slot.lock_in_use = True
+            km_code_slot.pin_unreadable = _is_masked_code(usercode)
+            if not km_code_slot.pin_unreadable:
+                kmlock.masked_code_slots.discard(code_slot_num)
+
+        if not in_use:
+            kmlock.masked_code_slots.discard(code_slot_num)
+            km_code_slot.lock_in_use = False
+            km_code_slot.pin_unreadable = False
 
         # Fix for Schlage masked responses: if slot is not in use (status=0) but
         # usercode is masked (e.g., "**********" or "0000000000"), treat it as empty

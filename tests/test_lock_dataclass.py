@@ -32,6 +32,8 @@ def test_type_lookup_consistency():
         "masked_code_slots",  # Transient runtime-only field (init=False)
         "last_code_set_at",  # Transient runtime-only field (init=False)
         "sync_op_started_at",  # Transient runtime-only field (init=False)
+        "lock_in_use",  # Transient runtime-only field (init=False)
+        "pin_unreadable",  # Transient runtime-only field (init=False)
         "_lock_ref",  # Transient runtime-only field (init=False)
         "_redact_slot_names_val",  # Transient runtime-only field (init=False)
         "_redact_pin_codes_val",  # Transient runtime-only field (init=False)

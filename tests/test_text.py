@@ -946,3 +946,86 @@ async def test_text_skips_unchanged_state_writes(
         entity._handle_coordinator_update()
         assert mock_write.call_count == 3
         assert entity._attr_available is False
+
+
+async def test_text_exposes_slot_occupancy_and_pin_unreadable_attributes(
+    hass: HomeAssistant, text_config_entry, coordinator
+):
+    """Test code slot text entities expose in_use and pin_unreadable attributes."""
+    kmlock = KeymasterLock(
+        lock_name="frontdoor",
+        lock_entity_id="lock.test",
+        keymaster_config_entry_id=text_config_entry.entry_id,
+    )
+    kmlock.connected = True
+    kmlock.code_slots = {1: KeymasterCodeSlot(number=1)}
+    coordinator.kmlocks[text_config_entry.entry_id] = kmlock
+
+    pin_entity = KeymasterText(
+        entity_description=KeymasterTextEntityDescription(
+            key="text.code_slots:1.pin",
+            name="Code Slot 1: PIN",
+            icon="mdi:lock-smart",
+            entity_registry_enabled_default=True,
+            hass=hass,
+            config_entry=text_config_entry,
+            coordinator=coordinator,
+        )
+    )
+    name_entity = KeymasterText(
+        entity_description=KeymasterTextEntityDescription(
+            key="text.code_slots:1.name",
+            name="Code Slot 1: Name",
+            icon="mdi:form-textbox-lock",
+            entity_registry_enabled_default=True,
+            hass=hass,
+            config_entry=text_config_entry,
+            coordinator=coordinator,
+        )
+    )
+
+    with (
+        patch.object(pin_entity, "async_write_ha_state") as mock_pin_write,
+        patch.object(name_entity, "async_write_ha_state") as mock_name_write,
+    ):
+        # Before first sync, lock_in_use is None and pin_unreadable is False.
+        pin_entity._handle_coordinator_update()
+        name_entity._handle_coordinator_update()
+        assert pin_entity._attr_native_value is None
+        assert pin_entity._attr_extra_state_attributes == {
+            "in_use": None,
+            "pin_unreadable": False,
+        }
+        assert name_entity._attr_extra_state_attributes == {
+            "in_use": None,
+            "pin_unreadable": False,
+        }
+        assert mock_pin_write.call_count == 1
+        assert mock_name_write.call_count == 1
+
+        # Occupied slot with unreadable PIN writes state even though native_value stays None.
+        kmlock.code_slots[1].lock_in_use = True
+        kmlock.code_slots[1].pin_unreadable = True
+        pin_entity._handle_coordinator_update()
+        name_entity._handle_coordinator_update()
+        assert pin_entity._attr_native_value is None
+        assert pin_entity._attr_extra_state_attributes == {
+            "in_use": True,
+            "pin_unreadable": True,
+        }
+        assert name_entity._attr_extra_state_attributes == {
+            "in_use": True,
+            "pin_unreadable": True,
+        }
+        assert mock_pin_write.call_count == 2
+        assert mock_name_write.call_count == 2
+
+        # Cleared slot transitions to in_use=False, pin_unreadable=False.
+        kmlock.code_slots[1].lock_in_use = False
+        kmlock.code_slots[1].pin_unreadable = False
+        pin_entity._handle_coordinator_update()
+        assert pin_entity._attr_extra_state_attributes == {
+            "in_use": False,
+            "pin_unreadable": False,
+        }
+        assert mock_pin_write.call_count == 3

@@ -4546,6 +4546,72 @@ class TestSyncUsercodeRefreshMasked:
         provider.async_refresh_usercode.assert_not_awaited()
         # Local PIN should still be intact
         assert km_slot.pin == "5678"
+        assert km_slot.lock_in_use is True
+        assert km_slot.pin_unreadable is True
+
+    async def test_masked_slot_clears_flags_when_slot_becomes_free(self, sync_coordinator):
+        """When a masked slot transitions to in_use=False, flags and masked_code_slots clear."""
+        provider = AsyncMock()
+        provider.async_refresh_usercode.return_value = CodeSlot(slot_num=1, code=None, in_use=True)
+        km_slot = KeymasterCodeSlot(number=1, enabled=True, pin=None)
+        lock = self._make_lock(provider=provider, code_slots={1: km_slot})
+
+        # Occupied with unreadable PIN
+        await sync_coordinator._sync_usercode(lock, CodeSlot(slot_num=1, code=None, in_use=True))
+        assert 1 in lock.masked_code_slots
+        assert km_slot.lock_in_use is True
+        assert km_slot.pin_unreadable is True
+
+        # Later becomes free
+        await sync_coordinator._sync_usercode(lock, CodeSlot(slot_num=1, code=None, in_use=False))
+        assert 1 not in lock.masked_code_slots
+        assert km_slot.lock_in_use is False
+        assert km_slot.pin_unreadable is False
+
+    async def test_refresh_revealing_readable_pin_clears_pin_unreadable(self, sync_coordinator):
+        """When refresh returns a readable PIN, pin_unreadable is False and slot is unmasked."""
+        provider = AsyncMock()
+        provider.async_refresh_usercode.return_value = CodeSlot(
+            slot_num=1, code="4321", in_use=True
+        )
+        km_slot = KeymasterCodeSlot(number=1, enabled=True, pin=None)
+        lock = self._make_lock(provider=provider, code_slots={1: km_slot})
+
+        await sync_coordinator._sync_usercode(lock, CodeSlot(slot_num=1, code="****", in_use=True))
+        assert 1 not in lock.masked_code_slots
+        assert km_slot.lock_in_use is True
+        assert km_slot.pin_unreadable is False
+
+    async def test_readable_slot_sets_lock_in_use_and_clears_masked(self, sync_coordinator):
+        """Readable occupied slot sets lock_in_use=True, pin_unreadable=False."""
+        provider = AsyncMock()
+        km_slot = KeymasterCodeSlot(number=1, enabled=True, pin="1234")
+        lock = self._make_lock(provider=provider, code_slots={1: km_slot})
+        lock.masked_code_slots.add(1)
+
+        await sync_coordinator._sync_usercode(lock, CodeSlot(slot_num=1, code="1234", in_use=True))
+        assert 1 not in lock.masked_code_slots
+        assert km_slot.lock_in_use is True
+        assert km_slot.pin_unreadable is False
+
+    async def test_clear_pin_from_lock_resets_occupancy_and_masked_state(self, hass: HomeAssistant):
+        """Clearing a PIN resets lock_in_use, pin_unreadable, and masked_code_slots."""
+        coordinator = KeymasterCoordinator(hass)
+        coordinator._initial_setup_done_event.set()
+        provider = AsyncMock()
+        provider.async_clear_usercode.return_value = True
+        km_slot = KeymasterCodeSlot(number=1, enabled=True, pin="1234")
+        km_slot.lock_in_use = True
+        km_slot.pin_unreadable = True
+        lock = self._make_lock(provider=provider, code_slots={1: km_slot})
+        lock.masked_code_slots.add(1)
+        coordinator.kmlocks[lock.keymaster_config_entry_id] = lock
+
+        result = await coordinator.clear_pin_from_lock(lock.keymaster_config_entry_id, 1)
+        assert result is True
+        assert 1 not in lock.masked_code_slots
+        assert km_slot.lock_in_use is None
+        assert km_slot.pin_unreadable is False
 
     async def test_valid_pin_1111_not_treated_as_masked(self, sync_coordinator):
         """A real PIN like '1111' is not mistaken for a masked code."""

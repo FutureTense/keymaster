@@ -73,6 +73,9 @@ class KeymasterCodeSlot:
     last_code_set_at: dt | None = field(default=None, init=False, repr=False)
     # Tracks when the slot entered ADDING/DELETING state for grace-period recovery.
     sync_op_started_at: dt | None = field(default=None, init=False, repr=False)
+    # Lock-reported occupancy and PIN readability from the latest sync.
+    lock_in_use: bool | None = field(default=None, init=False, repr=False)
+    pin_unreadable: bool = field(default=False, init=False, repr=False)
 
     def __repr__(self) -> str:
         """Return representation with redactions applied if enabled."""
