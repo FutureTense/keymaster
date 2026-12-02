@@ -28,7 +28,11 @@ from custom_components.keymaster.lovelace import (
     delete_lovelace,
     generate_view_config,
 )
-from custom_components.keymaster.lovelace_code_slots import _generate_date_range_entities
+from custom_components.keymaster.lovelace_code_slots import (
+    _generate_child_code_slot_dict,
+    _generate_code_slot_dict,
+    _generate_date_range_entities,
+)
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -1205,3 +1209,24 @@ def test_generate_date_range_entities_parent_uses_simple_entity_no_tap():
     assert entities[2]["row"]["tap_action"] == {"action": "none"}
     assert entities[2]["row"]["entity"] == "parent.datetime.code_slots:1.accesslimit_date_range_end"
     assert "icon" not in entities[2]["row"]
+
+
+def test_code_slot_pin_row_uses_custom_row_when_hide_pins_enabled():
+    """Test PIN row uses custom:keymaster-pin-row only when hide_pins is True."""
+    hidden = _generate_code_slot_dict(1, False, False, hide_pins=True)
+    hidden_pin_row = hidden["cards"][1]["card"]["entities"][1]
+    assert hidden_pin_row["entity"] == "text.code_slots:1.pin"
+    assert hidden_pin_row["type"] == "custom:keymaster-pin-row"
+
+    visible = _generate_code_slot_dict(1, False, False, hide_pins=False)
+    visible_pin_row = visible["cards"][1]["card"]["entities"][1]
+    assert visible_pin_row["entity"] == "text.code_slots:1.pin"
+    assert "type" not in visible_pin_row
+
+
+def test_child_code_slot_override_pin_row_uses_custom_row_when_hide_pins_enabled():
+    """Test child lock override PIN row uses custom:keymaster-pin-row when hide_pins is True."""
+    child = _generate_child_code_slot_dict(1, False, False, hide_pins=True)
+    override_pin_row = child["cards"][2]["card"]["card"]["entities"][1]
+    assert override_pin_row["entity"] == "text.code_slots:1.pin"
+    assert override_pin_row["type"] == "custom:keymaster-pin-row"

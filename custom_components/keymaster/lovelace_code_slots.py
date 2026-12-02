@@ -20,11 +20,18 @@ def _generate_code_slot_conditional_entities_card_ll_config(
     advanced_date_range: bool,
     advanced_day_of_week: bool,
     child: bool = False,
+    hide_pins: bool = False,
 ) -> MutableMapping[str, Any]:
     """Build the conditional entities card for the code slot."""
     entities: list[MutableMapping[str, Any]] = [
         _generate_entity_card_ll_config(code_slot_num, "text", "name", "Name"),
-        _generate_entity_card_ll_config(code_slot_num, "text", "pin", "PIN"),
+        _generate_entity_card_ll_config(
+            code_slot_num,
+            "text",
+            "pin",
+            "PIN",
+            type_="custom:keymaster-pin-row" if hide_pins else None,
+        ),
         DIVIDER_CARD,
         _generate_entity_card_ll_config(code_slot_num, "switch", "enabled", "Enabled"),
         _generate_entity_card_ll_config(code_slot_num, "binary_sensor", "active", "Active"),
@@ -74,6 +81,7 @@ def _generate_code_slot_dict(
     advanced_date_range: bool,
     advanced_day_of_week: bool,
     child: bool = False,
+    hide_pins: bool = False,
 ) -> MutableMapping[str, Any]:
     """Build the dict for the code slot."""
     return {
@@ -81,7 +89,11 @@ def _generate_code_slot_dict(
         "cards": [
             _generate_header_ll_config(code_slot_num),
             _generate_code_slot_conditional_entities_card_ll_config(
-                code_slot_num, advanced_date_range, advanced_day_of_week, child=child
+                code_slot_num,
+                advanced_date_range,
+                advanced_day_of_week,
+                child=child,
+                hide_pins=hide_pins,
             ),
         ],
     }
@@ -328,6 +340,7 @@ def _generate_child_code_slot_dict(
     advanced_date_range: bool,
     advanced_day_of_week: bool,
     parent_pin_entity_id: str | None = None,
+    hide_pins: bool = False,
 ) -> MutableMapping[str, Any]:
     """Build the dict for the code slot of a child keymaster lock."""
     return {
@@ -346,7 +359,11 @@ def _generate_child_code_slot_dict(
                     _generate_state_condition(code_slot_num, "override_parent", needs_type=True)
                 ],
                 "card": _generate_code_slot_conditional_entities_card_ll_config(
-                    code_slot_num, advanced_date_range, advanced_day_of_week, child=True
+                    code_slot_num,
+                    advanced_date_range,
+                    advanced_day_of_week,
+                    child=True,
+                    hide_pins=hide_pins,
                 ),
             },
         ],

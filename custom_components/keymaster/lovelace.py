@@ -152,12 +152,14 @@ def generate_section_config(
             advanced_date_range=advanced_date_range,
             advanced_day_of_week=advanced_day_of_week,
             parent_pin_entity_id=parent_pin_entity_id,
+            hide_pins=hide_pins,
         )
     else:
         code_slot_dict = _generate_code_slot_dict(
             code_slot_num=slot_num,
             advanced_date_range=advanced_date_range,
             advanced_day_of_week=advanced_day_of_week,
+            hide_pins=hide_pins,
         )
 
     mapped_section: MutableMapping[str, Any] | list[MutableMapping[str, Any]] = (
