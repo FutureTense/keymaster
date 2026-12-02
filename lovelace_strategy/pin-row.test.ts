@@ -220,4 +220,51 @@ describe("KeymasterPinRow", () => {
     expect(warning).not.toBeNull();
     expect(warning!.textContent).toContain("text.front_door_code_slot_1_pin");
   });
+
+  it("renders nothing when hass or config is missing", async () => {
+    const el = document.createElement("keymaster-pin-row") as KeymasterPinRow;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector("hui-generic-entity-row")).toBeNull();
+    expect(el.shadowRoot!.querySelector("hui-warning")).toBeNull();
+  });
+
+  it("ignores toggleUnmask for non-admin and value change without hass", async () => {
+    const el = await mountPinRow(createMockHass({ isAdmin: false }));
+    const privateEl = el as unknown as {
+      _toggleUnmask: () => void;
+      _handleValueChanged: (ev: Event) => void;
+    };
+
+    privateEl._toggleUnmask();
+    await el.updateComplete;
+    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
+      type: string;
+    };
+    expect(textfield.type).toBe("password");
+
+    el.hass = undefined;
+    privateEl._handleValueChanged(new Event("change"));
+  });
+
+  it("does not auto-remask when remask_timeout is 0", async () => {
+    const el = await mountPinRow(createMockHass({ isAdmin: true }), {
+      remask_timeout: 0,
+    });
+    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
+      type: string;
+    };
+    const btn = el.shadowRoot!.querySelector(
+      "button.toggle-btn",
+    ) as HTMLButtonElement;
+
+    btn.click();
+    await el.updateComplete;
+    expect(textfield.type).toBe("text");
+
+    vi.advanceTimersByTime(DEFAULT_REMASK_TIMEOUT_MS * 2);
+    await el.updateComplete;
+    expect(textfield.type).toBe("text");
+  });
 });
