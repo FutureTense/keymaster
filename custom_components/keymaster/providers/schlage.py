@@ -277,10 +277,12 @@ class SchlageLockProvider(BaseLockProvider):
         self._connected = bool(locks and self._schlage_device_id in locks)
         return self._connected
 
-    async def _async_get_codes(self) -> dict[str, dict[str, str]]:
+    async def _async_get_codes(self) -> dict[str, dict[str, str]] | None:
         """Call ``schlage.get_codes`` and return the response dict.
 
-        Returns a dict mapping access-code IDs to ``{"name": ..., "code": ...}``.
+        Returns a dict mapping access-code IDs to ``{"name": ..., "code": ...}``,
+        which is the lock's complete code list.  Returns ``None`` when the
+        service call fails or the response is invalid.
         """
         try:
             response = await self.hass.services.async_call(
@@ -296,16 +298,23 @@ class SchlageLockProvider(BaseLockProvider):
                 e.__class__.__qualname__,
                 e,
             )
-            return {}
+            return None
 
-        if not isinstance(response, dict):
-            return {}
+        if not isinstance(response, dict) or not response:
+            _LOGGER.error("[SchlageProvider] Invalid get_codes response")
+            return None
 
         # Platform entity services wrap the response per entity_id.
         entity_response = response.get(self.lock_entity_id, response)
-        if isinstance(entity_response, dict):
-            return cast(dict[str, dict[str, str]], entity_response)
-        return {}
+        if not isinstance(entity_response, dict) or not all(
+            isinstance(code_data, dict)
+            and isinstance(code_data.get("name"), str)
+            and isinstance(code_data.get("code", ""), str)
+            for code_data in entity_response.values()
+        ):
+            _LOGGER.error("[SchlageProvider] Invalid get_codes response")
+            return None
+        return cast(dict[str, dict[str, str]], entity_response)
 
     async def _async_delete_code(self, name: str) -> None:
         """Delete a code by its *full* name (including any KM tag)."""
@@ -461,12 +470,17 @@ class SchlageLockProvider(BaseLockProvider):
         managed_range: set[int],
         slot_start: int,
         result: list[CodeSlot],
-    ) -> None:
-        """Assign virtual slots to untagged codes and append successful tags."""
+    ) -> bool:
+        """Assign virtual slots to untagged codes and append successful tags.
+
+        Returns False if a tagging write failed, since the lock may no
+        longer match the codes that were read.
+        """
         # Assign virtual slots to untagged codes and tag them on the lock.
         # Only codes that are successfully tagged get a managed slot; masked
         # PINs and tagging failures are skipped to avoid slot drift.
         next_slot = slot_start
+        snapshot_current = True
         for _code_id, pin, original_name in untagged:
             if not original_name or not original_name.strip():
                 _LOGGER.debug(
@@ -491,6 +505,9 @@ class SchlageLockProvider(BaseLockProvider):
                 original_name, pin, prospective_slot, tagged_name
             )
             if not tagged_successfully:
+                # Masked PINs are skipped without writing to the lock.
+                if not _is_masked_pin(pin):
+                    snapshot_current = False
                 continue
 
             slot_num = prospective_slot
@@ -511,6 +528,7 @@ class SchlageLockProvider(BaseLockProvider):
                     name=original_name,
                 )
             )
+        return snapshot_current
 
     async def async_get_usercodes(self) -> list[CodeSlot]:
         """Get all user codes from the Schlage lock.
@@ -523,10 +541,11 @@ class SchlageLockProvider(BaseLockProvider):
         Only codes whose slot numbers fall within the configured managed
         range are returned.  Tagged codes outside the range and untagged
         codes that cannot be assigned to a managed slot are left untouched.
+        After a successful read, every other managed slot is reported as
+        vacant (``in_use=False``); a failed read reports no vacancies.
         """
         codes = await self._async_get_codes()
-        if not codes:
-            self._log_unmanageable_code_count(0)
+        if codes is None:
             return []
 
         # Determine the managed slot range from the keymaster config.
@@ -538,15 +557,24 @@ class SchlageLockProvider(BaseLockProvider):
         tagged, untagged, assigned_slots, skipped_count = _partition_codes(codes)
         self._log_unmanageable_code_count(skipped_count)
         self._append_tagged_codes(tagged, managed_range, slot_start, slot_count, result)
-        await self._async_assign_untagged_codes(
+        snapshot_current = await self._async_assign_untagged_codes(
             untagged, assigned_slots, managed_range, slot_start, result
         )
+
+        if snapshot_current:
+            reported = {code_slot.slot_num for code_slot in result}
+            result.extend(
+                CodeSlot(slot_num=slot_num, code=None, in_use=False)
+                for slot_num in sorted(managed_range - reported)
+            )
 
         return result
 
     async def async_get_usercode(self, slot_num: int) -> CodeSlot | None:
         """Get a specific user code from the lock."""
         codes = await self._async_get_codes()
+        if codes is None:
+            return None
         for code_data in codes.values():
             name = code_data.get("name", "")
             parsed_slot, friendly_name = _parse_tag(name)
@@ -568,6 +596,12 @@ class SchlageLockProvider(BaseLockProvider):
         If a code already exists for the given slot it is replaced.
         """
         codes = await self._async_get_codes()
+        if codes is None:
+            _LOGGER.error(
+                "[SchlageProvider] Unable to read codes before setting slot %s",
+                slot_num,
+            )
+            return False
 
         # Look for an existing code on this slot so we can preserve its
         # friendly name when the caller doesn't supply one, and preserve
@@ -647,6 +681,12 @@ class SchlageLockProvider(BaseLockProvider):
     async def async_clear_usercode(self, slot_num: int) -> bool:
         """Clear user code from a virtual slot."""
         codes = await self._async_get_codes()
+        if codes is None:
+            _LOGGER.error(
+                "[SchlageProvider] Unable to read codes before clearing slot %s",
+                slot_num,
+            )
+            return False
         target_name: str | None = None
         for code_data in codes.values():
             parsed_slot, _ = _parse_tag(code_data.get("name", ""))

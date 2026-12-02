@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from custom_components.keymaster.const import CONF_REDACT_SLOT_NAMES
+from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.schlage import (
     SchlageLockProvider,
     _get_schlage_locks,
@@ -66,6 +67,16 @@ def schlage_provider(mock_hass, mock_entity_registry, mock_device_registry, mock
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+def _occupied(result: list[CodeSlot]) -> list[CodeSlot]:
+    """Return reported slots, excluding confirmed vacancies."""
+    return [r for r in result if r != CodeSlot(slot_num=r.slot_num)]
+
+
+def _vacant(result: list[CodeSlot]) -> list[int]:
+    """Return slot numbers reported as confirmed vacant."""
+    return [r.slot_num for r in result if r == CodeSlot(slot_num=r.slot_num)]
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +593,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         assert codes[0].slot_num == 1
         assert codes[0].code == "1234"
@@ -603,7 +614,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         assert codes[0].slot_num == 1
         assert codes[0].code == "1234"
@@ -639,7 +650,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         # Tagged code keeps slot 1
         assert codes[0].slot_num == 1
@@ -659,7 +670,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 1
         assert codes[0].name == "Guest"
 
@@ -686,7 +697,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert [(code.slot_num, code.name) for code in codes] == [(1, "Owner"), (2, "Guest")]
 
         add_calls = [
@@ -710,7 +721,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 1
         assert codes[0].slot_num == 2
         assert codes[0].name == "HomeKit-whatever"
@@ -727,7 +738,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 1
         assert codes[0].name == "Guest"
 
@@ -768,7 +779,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=responses)
 
-        assert await schlage_provider.async_get_usercodes() == []
+        assert _occupied(await schlage_provider.async_get_usercodes()) == []
         warning_messages = [
             record.getMessage() for record in caplog.records if record.levelno == logging.WARNING
         ]
@@ -780,14 +791,14 @@ class TestGetUsercodes:
         ]
 
         caplog.clear()
-        assert await schlage_provider.async_get_usercodes() == []
+        assert _occupied(await schlage_provider.async_get_usercodes()) == []
         assert not [
             record
             for record in caplog.records
             if "Schlage codes that are not managed by keymaster" in record.getMessage()
         ]
 
-        assert await schlage_provider.async_get_usercodes() == []
+        assert _occupied(await schlage_provider.async_get_usercodes()) == []
         warning_messages = [
             record.getMessage() for record in caplog.records if record.levelno == logging.WARNING
         ]
@@ -818,7 +829,7 @@ class TestGetUsercodes:
             ]
         )
 
-        assert await schlage_provider.async_get_usercodes() == []
+        assert _occupied(await schlage_provider.async_get_usercodes()) == []
         assert [
             record
             for record in caplog.records
@@ -827,7 +838,7 @@ class TestGetUsercodes:
         ]
 
         caplog.clear()
-        assert await schlage_provider.async_get_usercodes() == []
+        assert _occupied(await schlage_provider.async_get_usercodes()) == []
         assert [
             record
             for record in caplog.records
@@ -841,25 +852,25 @@ class TestGetUsercodes:
         ]
 
     async def test_get_usercodes_empty(self, schlage_provider):
-        """Test empty code list."""
+        """Test a successful empty code list reports every managed slot vacant."""
         schlage_provider.hass.services.async_call = AsyncMock(
             return_value={"lock.schlage_front_door": {}}
         )
         codes = await schlage_provider.async_get_usercodes()
-        assert codes == []
+        assert codes == [CodeSlot(slot_num=n, code=None, in_use=False) for n in range(1, 7)]
 
     async def test_get_usercodes_service_error(self, schlage_provider):
         """Test returns empty list on service error."""
         schlage_provider.hass.services.async_call = AsyncMock(
             side_effect=HomeAssistantError("API error")
         )
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert codes == []
 
     async def test_get_usercodes_non_dict_response(self, schlage_provider):
         """Test returns empty list when service returns a non-dict response."""
         schlage_provider.hass.services.async_call = AsyncMock(return_value=None)
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert codes == []
 
     async def test_get_usercodes_non_dict_entity_response(self, schlage_provider):
@@ -867,7 +878,7 @@ class TestGetUsercodes:
         schlage_provider.hass.services.async_call = AsyncMock(
             return_value={"lock.schlage_front_door": "unexpected_string"}
         )
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert codes == []
 
     async def test_get_usercodes_tagging_failure_skips_code(self, schlage_provider):
@@ -888,7 +899,7 @@ class TestGetUsercodes:
             raise HomeAssistantError("Tag failed")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         # Code is not returned because tagging failed — avoids slot drift
         assert len(codes) == 0
 
@@ -908,7 +919,7 @@ class TestGetUsercodes:
             raise RuntimeError("Underlying transport broken")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 0
 
     async def test_get_usercodes_initial_delete_cancelled_error_propagates(self, schlage_provider):
@@ -928,7 +939,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
         with pytest.raises(asyncio.CancelledError):
-            await schlage_provider.async_get_usercodes()
+            _occupied(await schlage_provider.async_get_usercodes())
 
     async def test_get_usercodes_partial_tagging_add_failure(self, schlage_provider):
         """Test delete_code success followed by add_code failure triggers rollback."""
@@ -957,7 +968,7 @@ class TestGetUsercodes:
             pytest.fail(f"Unexpected service call #{idx}")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         # Code is not returned because tagging was rolled back
         assert len(codes) == 0
         # get_codes + delete(original) + add(tagged fail) + add(rollback original)
@@ -995,7 +1006,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 0
         assert call_count == 4
 
@@ -1032,7 +1043,7 @@ class TestGetUsercodes:
             pytest.fail(f"Unexpected service call #{idx}")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 0
         assert call_count == 4
 
@@ -1080,11 +1091,12 @@ class TestGetUsercodes:
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
 
         # First poll: partial failure triggers rollback
+        # The lock may not match the snapshot after a failed tag, so no vacancy.
         codes_first = await schlage_provider.async_get_usercodes()
-        assert len(codes_first) == 0
+        assert codes_first == []
 
         # Second poll: retry tagging succeeds
-        codes_second = await schlage_provider.async_get_usercodes()
+        codes_second = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes_second) == 1
         assert codes_second[0].slot_num == 1
         assert call_count == 7
@@ -1109,7 +1121,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
         with pytest.raises(asyncio.CancelledError):
-            await schlage_provider.async_get_usercodes()
+            _occupied(await schlage_provider.async_get_usercodes())
 
     async def test_get_usercodes_tagging_rollback_cancelled_error_propagates(
         self, schlage_provider
@@ -1135,7 +1147,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
         with pytest.raises(asyncio.CancelledError):
-            await schlage_provider.async_get_usercodes()
+            _occupied(await schlage_provider.async_get_usercodes())
 
     async def test_get_usercodes_empty_name_skipped(self, schlage_provider):
         """Test that codes with empty names are skipped during tagging."""
@@ -1147,7 +1159,7 @@ class TestGetUsercodes:
                 }
             }
         )
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 0
 
     async def test_get_usercodes_slot_gap_filled(self, schlage_provider):
@@ -1162,7 +1174,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 3
         slot_nums = {c.slot_num for c in codes}
         # Untagged gets slot 2 (gap between 1 and 3)
@@ -1180,7 +1192,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 1
         assert codes[0].slot_num == 1
         assert codes[0].name == "Guest"
@@ -1198,7 +1210,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         slot_nums = {c.slot_num for c in codes}
         assert slot_nums == {1, 2}
@@ -1217,7 +1229,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         slot_nums = {c.slot_num for c in codes}
         assert slot_nums == {5, 6}
@@ -1235,7 +1247,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 2
         slot_nums = [c.slot_num for c in codes]
         assert slot_nums == [1, 2]
@@ -1253,7 +1265,7 @@ class TestGetUsercodes:
             }
         )
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         # Masked/empty PINs are skipped entirely to avoid slot drift
         assert len(codes) == 0
         # Service should only be called once (get_codes), no delete+add
@@ -1820,7 +1832,7 @@ class TestStatefulSchlageValidation:
         )
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=fake.async_call)
 
-        codes = await schlage_provider.async_get_usercodes()
+        codes = _occupied(await schlage_provider.async_get_usercodes())
         assert len(codes) == 1
         assert codes[0].slot_num == 1
         assert codes[0].name == "Guest"
@@ -1907,3 +1919,71 @@ class TestDiagnostics:
         assert data["schlage_device_id"] == "dev_123"
         assert data["lock_config_entry_id"] == "config_456"
         assert data["lock_entity_id"] == "lock.schlage_front_door"
+
+
+class TestSchlageVacancyReporting:
+    """Tests for confirmed vacancy reporting on virtual slots."""
+
+    async def test_partially_occupied_range(self, schlage_provider):
+        """Test unoccupied managed slots are reported vacant."""
+        fake = StatefulFakeSchlageLock(
+            {
+                "id1": {"name": "[KM:2] Guest", "code": "1234"},
+                "id2": {"name": "[KM:5] Family", "code": "5678"},
+                "id3": {"name": "[KM:9] Outside", "code": "9999"},
+                "id4": {"name": "HomeKit-abc", "code": "4321"},
+            }
+        )
+        schlage_provider.hass.services.async_call = AsyncMock(side_effect=fake.async_call)
+
+        codes = await schlage_provider.async_get_usercodes()
+
+        assert [(c.slot_num, c.in_use) for c in _occupied(codes)] == [(2, True), (5, True)]
+        assert _vacant(codes) == [1, 3, 4, 6]
+
+    async def test_cleared_slot_is_vacant_on_next_snapshot(self, schlage_provider):
+        """Test a deleted virtual code is reported vacant on the next read."""
+        fake = StatefulFakeSchlageLock({"id1": {"name": "[KM:1] Guest", "code": "1234"}})
+        schlage_provider.hass.services.async_call = AsyncMock(side_effect=fake.async_call)
+
+        before = await schlage_provider.async_get_usercodes()
+        assert 1 not in _vacant(before)
+        assert await schlage_provider.async_clear_usercode(1) is True
+        after = await schlage_provider.async_get_usercodes()
+        assert _vacant(after) == [1, 2, 3, 4, 5, 6]
+
+    async def test_masked_untagged_code_keeps_vacancy(self, schlage_provider):
+        """Test a skipped masked code does not suppress vacancy reporting."""
+        schlage_provider.hass.services.async_call = AsyncMock(
+            return_value={"lock.schlage_front_door": {"id1": {"name": "Hidden", "code": "****"}}}
+        )
+
+        codes = await schlage_provider.async_get_usercodes()
+
+        assert _vacant(codes) == [1, 2, 3, 4, 5, 6]
+
+    @pytest.mark.parametrize(
+        "bad_response",
+        [
+            HomeAssistantError("boom"),
+            None,
+            {},
+            {"lock.schlage_front_door": "bad"},
+            {"lock.schlage_front_door": {"id1": "bad"}},
+            {"lock.schlage_front_door": {"id1": {"code": "1234"}}},
+            {"lock.schlage_front_door": {"id1": {"name": "[KM:1] Guest", "code": 1234}}},
+        ],
+    )
+    async def test_failed_read_is_not_empty(self, schlage_provider, bad_response):
+        """Test failed reads report nothing and block set, clear and get."""
+        if isinstance(bad_response, Exception):
+            mock = AsyncMock(side_effect=bad_response)
+        else:
+            mock = AsyncMock(return_value=bad_response)
+        schlage_provider.hass.services.async_call = mock
+
+        assert await schlage_provider.async_get_usercodes() == []
+        assert await schlage_provider.async_get_usercode(1) is None
+        assert await schlage_provider.async_set_usercode(1, "1234") is False
+        assert await schlage_provider.async_clear_usercode(1) is False
+        assert {c.args[1] for c in mock.call_args_list} == {"get_codes"}
