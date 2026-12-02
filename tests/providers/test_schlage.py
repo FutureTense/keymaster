@@ -889,6 +889,19 @@ class TestGetUsercodes:
         codes = await _read_failure(schlage_provider)
         assert codes == []
 
+    @pytest.mark.parametrize(
+        "code_data",
+        [{"name": "[KM:1] Guest"}, {"name": "[KM:1] Guest", "code": None}],
+        ids=["missing_code", "null_code"],
+    )
+    async def test_get_usercodes_malformed_code_raises(self, schlage_provider, code_data):
+        """Test a code entry without string PIN data is invalid, not vacant."""
+        schlage_provider.hass.services.async_call = AsyncMock(
+            return_value={"lock.schlage_front_door": {"id1": code_data}}
+        )
+        codes = await _read_failure(schlage_provider)
+        assert codes == []
+
     async def test_get_usercodes_tagging_failure_skips_code(self, schlage_provider):
         """Test that codes are not returned if tagging fails."""
         call_count = 0

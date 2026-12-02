@@ -310,7 +310,7 @@ class SchlageLockProvider(BaseLockProvider):
         if not isinstance(entity_response, dict) or not all(
             isinstance(code_data, dict)
             and isinstance(code_data.get("name"), str)
-            and isinstance(code_data.get("code", ""), str)
+            and isinstance(code_data.get("code"), str)
             for code_data in entity_response.values()
         ):
             _LOGGER.error("[SchlageProvider] Invalid get_codes response")

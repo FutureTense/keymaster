@@ -66,6 +66,8 @@ class _FakeSchlage:
             raise HomeAssistantError("cloud unreachable")
         if self.mode == "invalid":
             return None
+        if self.mode == "missing_code":
+            return {self.entity_id: {"a": {"name": "[KM:1] Guest"}}}
         codes = {"a": {"name": "[KM:1] Guest", "code": "1234"}}
         if self.mode == "tag_failure":
             codes["b"] = {"name": "Untagged", "code": "5678"}
@@ -114,6 +116,7 @@ def _occupancy(lock: KeymasterLock) -> dict[int, bool | None]:
         (_FakeAkuvox, "incomplete", True),
         (_FakeSchlage, "error", None),
         (_FakeSchlage, "invalid", None),
+        (_FakeSchlage, "missing_code", None),
         (_FakeSchlage, "tag_failure", True),
     ],
 )
