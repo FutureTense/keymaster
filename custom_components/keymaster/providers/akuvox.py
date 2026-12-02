@@ -56,6 +56,7 @@ _CLOUD_SOURCE_TYPES = {"2", "cloud"}
 _LOCAL_USER_TYPE = "-1"
 
 # Akuvox devices return users in pages of 10; bound the paged walk.
+_USER_PAGE_SIZE = 10
 _MAX_USER_PAGES = 100
 
 
@@ -359,9 +360,12 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         The parameterless call only returns the first page on devices that
         paginate, so when it returns users the explicit pages are walked and
-        merged until an empty page proves the end of the list.  ``complete``
-        is True only when the full list was observed.  Returns ``None`` when
-        the initial call fails or returns an invalid response.
+        merged until an empty page proves the end of the list.  Some models
+        ignore ``page`` and always return every user; a list shorter than one
+        page that is repeated unchanged is complete, while a repeated full page
+        could be truncated and is not.  ``complete`` is True only when the full
+        list was observed.  Returns ``None`` when the initial call fails or
+        returns an invalid response.
         """
         users = await self._async_list_users_page(None)
         if users is None:
@@ -371,6 +375,7 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         merged = list(users)
         merged_keys = {_user_key(user) for user in merged}
+        baseline_keys = set(merged_keys)
         walk_seen: set[tuple[str, str]] = set()
         for page in range(1, _MAX_USER_PAGES + 1):
             page_users = await self._async_list_users_page(page)
@@ -381,8 +386,17 @@ class AkuvoxLockProvider(BaseLockProvider):
             page_keys = {_user_key(user) for user in page_users}
             if page_keys <= walk_seen:
                 # The device appears to ignore the page parameter.
-                _LOGGER.debug("[AkuvoxProvider] list_users page %s repeated a prior page", page)
-                return merged, False
+                complete = (
+                    len(users) < _USER_PAGE_SIZE
+                    and page_keys == baseline_keys
+                    and merged_keys == baseline_keys
+                )
+                _LOGGER.debug(
+                    "[AkuvoxProvider] list_users page %s repeated a prior page (complete: %s)",
+                    page,
+                    complete,
+                )
+                return merged, complete
             walk_seen |= page_keys
             for user in page_users:
                 key = _user_key(user)

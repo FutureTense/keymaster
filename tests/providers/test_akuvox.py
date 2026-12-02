@@ -793,16 +793,28 @@ class TestAkuvoxVacancyReporting:
         assert err.value.observed == [CodeSlot(slot_num=1, code="1234", in_use=True, name="Guest")]
         assert _write_calls(provider) == []
 
-    async def test_page_parameter_ignored_raises(self, provider):
-        """Test a device that repeats the same page never confirms vacancy."""
+    async def test_ignored_page_short_list_is_complete(self, provider):
+        """Test a device that ignores ``page`` and repeats a short full list."""
         provider.hass.services.async_call.return_value = {
             "lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}
         }
 
+        result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in _occupied(result)] == [1]
+        assert _vacant(result) == [2, 3, 4, 5, 6]
+        assert provider.hass.services.async_call.call_count == 3
+
+    async def test_ignored_page_full_page_is_incomplete(self, provider):
+        """Test a repeated full page may be truncated and confirms no vacancy."""
+        users = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(20, 29)]
+        users.append(_make_user("40", "[KM:3] Guest", "1234"))
+        provider.hass.services.async_call.return_value = {"lock.akuvox_relay_a": {"users": users}}
+
         with pytest.raises(UsercodeReadError) as err:
             await provider.async_get_usercodes()
 
-        assert [r.slot_num for r in err.value.observed] == [1]
+        assert [r.slot_num for r in err.value.observed] == [3]
 
     async def test_page_limit_reports_no_vacancy(self, provider):
         """Test the page walk limit keeps unreported slots unconfirmed."""
