@@ -74,6 +74,23 @@ def _is_local_user(user: dict[str, Any]) -> bool:
     return str(user.get("user_type", "")) == _LOCAL_USER_TYPE
 
 
+def _is_valid_user(user: object) -> bool:
+    """Return True if *user* carries the ``list_users`` fields keymaster reads.
+
+    ``local_akuvox`` serializes every ``User`` field: ``name`` and ``user_id``
+    are strings, while ``id`` and ``private_pin`` may legitimately be ``None``.
+    A missing ``private_pin`` is malformed rather than an empty PIN.
+    """
+    return (
+        isinstance(user, dict)
+        and isinstance(user.get("name"), str)
+        and isinstance(user.get("user_id"), str)
+        and isinstance(user.get("id"), str | None)
+        and "private_pin" in user
+        and isinstance(user["private_pin"], str | None)
+    )
+
+
 def _user_key(user: dict[str, Any]) -> tuple[str, str]:
     """Return a key identifying *user* across list_users pages."""
     if user.get("id") is not None:
@@ -350,7 +367,7 @@ class AkuvoxLockProvider(BaseLockProvider):
         # Platform entity services wrap the response per entity_id.
         entity_response = response.get(self.lock_entity_id, response)
         users = entity_response.get("users") if isinstance(entity_response, dict) else None
-        if not isinstance(users, list) or not all(isinstance(user, dict) for user in users):
+        if not isinstance(users, list) or not all(_is_valid_user(user) for user in users):
             _LOGGER.error("[AkuvoxProvider] Invalid list_users response (page %s)", page)
             return None
         return cast(list[dict[str, Any]], users)

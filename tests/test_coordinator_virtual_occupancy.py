@@ -16,6 +16,25 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 
+def _akuvox_user(
+    device_id: str, name: str, private_pin: str | None, source_type: str
+) -> dict[str, Any]:
+    """Return a ``list_users`` row as ``local_akuvox`` serializes a ``User``."""
+    return {
+        "name": name,
+        "user_id": f"uid_{device_id}",
+        "schedule_relay": "1001-1",
+        "id": device_id,
+        "web_relay": None,
+        "private_pin": private_pin,
+        "card_code": None,
+        "lift_floor_num": None,
+        "user_type": "0",
+        "source": None,
+        "source_type": source_type,
+    }
+
+
 class _FakeAkuvox:
     """Akuvox ``local_akuvox`` services serving 10 users per page.
 
@@ -29,11 +48,8 @@ class _FakeAkuvox:
     def __init__(self) -> None:
         """Start in a healthy state."""
         self.mode = "ok"
-        self.users: list[dict[str, Any]] = [
-            {"id": "1", "name": "[KM:1] Guest", "private_pin": "1234", "source_type": "1"}
-        ] + [
-            {"id": str(i), "name": f"Cloud {i}", "private_pin": "", "source_type": "2"}
-            for i in range(20, 29)
+        self.users: list[dict[str, Any]] = [_akuvox_user("1", "[KM:1] Guest", "1234", "1")] + [
+            _akuvox_user(str(i), f"Cloud {i}", None, "2") for i in range(20, 29)
         ]
 
     async def call(self, domain, service, service_data=None, **kwargs):
@@ -44,6 +60,10 @@ class _FakeAkuvox:
             raise HomeAssistantError("device unreachable")
         if self.mode == "invalid":
             return {self.entity_id: {}}
+        if self.mode == "missing_pin":
+            user = dict(self.users[0])
+            del user["private_pin"]
+            return {self.entity_id: {"users": [user]}}
         index = (page or 1) - 1
         return {self.entity_id: {"users": self.users[index * 10 : (index + 1) * 10]}}
 
@@ -114,6 +134,7 @@ def _occupancy(lock: KeymasterLock) -> dict[int, bool | None]:
         (_FakeAkuvox, "error", None),
         (_FakeAkuvox, "invalid", None),
         (_FakeAkuvox, "incomplete", True),
+        (_FakeAkuvox, "missing_pin", None),
         (_FakeSchlage, "error", None),
         (_FakeSchlage, "invalid", None),
         (_FakeSchlage, "missing_code", None),

@@ -514,6 +514,55 @@ class TestAsyncGetUsercodes:
         with pytest.raises(UsercodeReadError):
             await provider.async_get_usercodes()
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            ("name", None),
+            ("user_id", None),
+            ("id", 10),
+            ("private_pin", 1234),
+            ("private_pin", ...),
+        ],
+        ids=["null_name", "null_user_id", "non_str_id", "non_str_pin", "missing_pin"],
+    )
+    async def test_malformed_user_raises(self, provider, field):
+        """Test a user row missing required fields is invalid, not vacant."""
+        key, value = field
+        user = _make_user("10", "[KM:1] Guest", "1234")
+        if value is ...:
+            del user[key]
+        else:
+            user[key] = value
+        provider.hass.services.async_call.return_value = {"lock.akuvox_relay_a": {"users": [user]}}
+        with pytest.raises(UsercodeReadError) as err:
+            await provider.async_get_usercodes()
+        assert err.value.observed == []
+
+    @pytest.mark.parametrize("user", [{}, {"name": "[KM:1] Guest", "private_pin": "1234"}])
+    async def test_incomplete_user_row_raises(self, provider, user):
+        """Test rows lacking the serialized ``User`` fields are invalid."""
+        provider.hass.services.async_call.return_value = {"lock.akuvox_relay_a": {"users": [user]}}
+        with pytest.raises(UsercodeReadError):
+            await provider.async_get_usercodes()
+
+    async def test_nullable_user_fields_are_valid(self, provider):
+        """Test ``None`` id and PIN, which ``User`` allows, still read successfully."""
+        no_pin = _make_user("11", "[KM:2] Card Only")
+        no_pin["private_pin"] = None
+        no_id = _make_user("12", "[KM:3] Guest", "5678")
+        no_id["id"] = None
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": [no_pin, no_id]}}
+        )
+
+        result = await provider.async_get_usercodes()
+
+        assert _occupied(result) == [
+            CodeSlot(slot_num=2, code=None, in_use=False, name="Card Only"),
+            CodeSlot(slot_num=3, code="5678", in_use=True, name="Guest"),
+        ]
+        assert _vacant(result) == [1, 4, 5, 6]
+
     async def test_tags_untagged_users_via_modify(self, provider):
         """Test untagged users with PINs get tagged via modify_user."""
         provider.hass.services.async_call.side_effect = _device(
