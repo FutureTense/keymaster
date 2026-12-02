@@ -54,6 +54,9 @@ _DEFAULT_LIFT_FLOOR_NUM = "1"
 _CLOUD_SOURCE_TYPES = {"2", "cloud"}
 _LOCAL_USER_TYPE = "-1"
 
+# Akuvox devices return users in pages of 10; bound the paged walk.
+_MAX_USER_PAGES = 100
+
 
 def _is_local_user(user: dict[str, Any]) -> bool:
     """Return True if *user* appears manageable via the local API."""
@@ -67,6 +70,13 @@ def _is_local_user(user: dict[str, Any]) -> bool:
         return str(source_type).lower() not in _CLOUD_SOURCE_TYPES
     # source_type absent — fall back to user_type (X916 pattern)
     return str(user.get("user_type", "")) == _LOCAL_USER_TYPE
+
+
+def _user_key(user: dict[str, Any]) -> tuple[str, str]:
+    """Return a key identifying *user* across list_users pages."""
+    if user.get("id") is not None:
+        return ("id", str(user["id"]))
+    return ("user_id", str(user.get("user_id")))
 
 
 def _make_tagged_name(slot_num: int, name: str | None = None) -> str:
@@ -306,36 +316,80 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         return unsubscribe_all
 
-    async def _async_list_users(self) -> list[dict[str, Any]]:
-        """Call ``local_akuvox.list_users`` and return the user list.
+    async def _async_list_users_page(self, page: int | None) -> list[dict[str, Any]] | None:
+        """Call ``local_akuvox.list_users`` for one page.
 
-        Returns a list of user dicts with keys: id, name, user_id,
-        private_pin, card_code, schedule_relay, lift_floor_num, etc.
+        Returns the page's user dicts, or ``None`` when the service call
+        fails or the response is not a valid ``{"users": [...]}`` payload.
         """
+        call_kwargs: dict[str, Any] = {} if page is None else {"service_data": {"page": page}}
         try:
             response = await self.hass.services.async_call(
                 AKUVOX_DOMAIN,
                 "list_users",
+                **call_kwargs,
                 target={"entity_id": self.lock_entity_id},
                 blocking=True,
                 return_response=True,
             )
         except HomeAssistantError as err:
             _LOGGER.error(
-                "[AkuvoxProvider] Failed to list users: %s: %s",
+                "[AkuvoxProvider] Failed to list users (page %s): %s: %s",
+                page,
                 err.__class__.__qualname__,
                 err,
             )
-            return []
+            return None
 
         if not isinstance(response, dict):
-            return []
+            _LOGGER.error("[AkuvoxProvider] Invalid list_users response (page %s)", page)
+            return None
 
         # Platform entity services wrap the response per entity_id.
         entity_response = response.get(self.lock_entity_id, response)
-        if isinstance(entity_response, dict):
-            return cast(list[dict[str, Any]], entity_response.get("users", []))
-        return []
+        users = entity_response.get("users") if isinstance(entity_response, dict) else None
+        if not isinstance(users, list) or not all(isinstance(user, dict) for user in users):
+            _LOGGER.error("[AkuvoxProvider] Invalid list_users response (page %s)", page)
+            return None
+        return cast(list[dict[str, Any]], users)
+
+    async def _async_list_users(self) -> tuple[list[dict[str, Any]], bool] | None:
+        """Return ``(users, complete)`` from ``local_akuvox.list_users``.
+
+        The parameterless call only returns the first page on devices that
+        paginate, so when it returns users the explicit pages are walked and
+        merged until an empty page proves the end of the list.  ``complete``
+        is True only when the full list was observed.  Returns ``None`` when
+        the initial call fails or returns an invalid response.
+        """
+        users = await self._async_list_users_page(None)
+        if users is None:
+            return None
+        if not users:
+            return users, True
+
+        merged = list(users)
+        merged_keys = {_user_key(user) for user in merged}
+        walk_seen: set[tuple[str, str]] = set()
+        for page in range(1, _MAX_USER_PAGES + 1):
+            page_users = await self._async_list_users_page(page)
+            if page_users is None:
+                return merged, False
+            if not page_users:
+                return merged, True
+            page_keys = {_user_key(user) for user in page_users}
+            if page_keys <= walk_seen:
+                # The device appears to ignore the page parameter.
+                _LOGGER.debug("[AkuvoxProvider] list_users page %s repeated a prior page", page)
+                return merged, False
+            walk_seen |= page_keys
+            for user in page_users:
+                key = _user_key(user)
+                if key not in merged_keys:
+                    merged_keys.add(key)
+                    merged.append(user)
+        _LOGGER.debug("[AkuvoxProvider] list_users exceeded %d pages", _MAX_USER_PAGES)
+        return merged, False
 
     async def _async_add_user(self, name: str, pin: str) -> None:
         """Add a new user with the given name and PIN."""
@@ -392,11 +446,14 @@ class AkuvoxLockProvider(BaseLockProvider):
         updated on the device to include the tag (via ``modify_user``).
 
         Only codes whose slot numbers fall within the configured managed
-        range are returned.
+        range are returned.  When the complete user list was read, every
+        other managed slot is reported as vacant (``in_use=False``); a
+        failed or incomplete read reports no vacancies.
         """
-        users = await self._async_list_users()
-        if not users:
+        snapshot = await self._async_list_users()
+        if snapshot is None:
             return []
+        users, complete = snapshot
 
         slot_start: int = self.keymaster_config_entry.data.get(CONF_START, 1)
         slot_count: int = self.keymaster_config_entry.data.get(CONF_SLOTS, 0)
@@ -488,11 +545,21 @@ class AkuvoxLockProvider(BaseLockProvider):
                 )
             )
 
+        if complete:
+            reported = {code_slot.slot_num for code_slot in result}
+            result.extend(
+                CodeSlot(slot_num=slot_num, code=None, in_use=False)
+                for slot_num in sorted(managed_range - reported)
+            )
+
         return result
 
     async def async_get_usercode(self, slot_num: int) -> CodeSlot | None:
         """Get a specific user code from the lock."""
-        users = await self._async_list_users()
+        snapshot = await self._async_list_users()
+        if snapshot is None:
+            return None
+        users, _complete = snapshot
         for user in users:
             if not _is_local_user(user):
                 continue
@@ -515,7 +582,14 @@ class AkuvoxLockProvider(BaseLockProvider):
         optionally the name) is updated via ``modify_user``.  Otherwise
         a new user is created via ``add_user``.
         """
-        users = await self._async_list_users()
+        snapshot = await self._async_list_users()
+        if snapshot is None:
+            _LOGGER.error(
+                "[AkuvoxProvider] Unable to read users before setting slot %s",
+                slot_num,
+            )
+            return False
+        users, _complete = snapshot
 
         existing_device_id: str | None = None
         existing_friendly_name: str | None = None
@@ -554,7 +628,14 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         Deletes the user from the device entirely.
         """
-        users = await self._async_list_users()
+        snapshot = await self._async_list_users()
+        if snapshot is None:
+            _LOGGER.error(
+                "[AkuvoxProvider] Unable to read users before clearing slot %s",
+                slot_num,
+            )
+            return False
+        users, complete = snapshot
         target_device_id: str | None = None
         for user in users:
             if not _is_local_user(user):
@@ -565,6 +646,12 @@ class AkuvoxLockProvider(BaseLockProvider):
                 break
 
         if not target_device_id:
+            if not complete:
+                _LOGGER.error(
+                    "[AkuvoxProvider] Unable to confirm slot %s is clear: user list incomplete",
+                    slot_num,
+                )
+                return False
             _LOGGER.debug(
                 "[AkuvoxProvider] No user found for slot %s, already clear",
                 slot_num,

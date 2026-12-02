@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.akuvox import (
     AKUVOX_DOMAIN,
     AKUVOX_WEBHOOK_EVENT,
@@ -13,6 +14,7 @@ from custom_components.keymaster.providers.akuvox import (
     _is_local_user,
     _make_tagged_name,
     _parse_tag,
+    _user_key,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -90,6 +92,45 @@ def _make_user(
     }
 
 
+def _device(list_response: dict, *write_results: object):
+    """Return an ``async_call`` side effect for a paginating Akuvox device.
+
+    ``list_users`` serves the users in *list_response* in pages of 10; the
+    parameterless call returns the first page.  Other services return or
+    raise *write_results* in order.
+    """
+    users = list_response["lock.akuvox_relay_a"]["users"]
+    pending = list(write_results)
+
+    async def _call(domain, service, service_data=None, **kwargs):
+        if service == "list_users":
+            page = (service_data or {}).get("page") or 1
+            return {"lock.akuvox_relay_a": {"users": users[(page - 1) * 10 : page * 10]}}
+        result = pending.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    return _call
+
+
+def _write_calls(provider) -> list:
+    """Return service calls other than ``list_users``."""
+    return [
+        c for c in provider.hass.services.async_call.call_args_list if c.args[1] != "list_users"
+    ]
+
+
+def _occupied(result: list[CodeSlot]) -> list[CodeSlot]:
+    """Return reported slots, excluding confirmed vacancies."""
+    return [r for r in result if r != CodeSlot(slot_num=r.slot_num)]
+
+
+def _vacant(result: list[CodeSlot]) -> list[int]:
+    """Return slot numbers reported as confirmed vacant."""
+    return [r.slot_num for r in result if r == CodeSlot(slot_num=r.slot_num)]
+
+
 # ---------------------------------------------------------------------------
 # Helper function tests
 # ---------------------------------------------------------------------------
@@ -97,6 +138,11 @@ def _make_user(
 
 class TestHelperFunctions:
     """Tests for module-level helpers."""
+
+    def test_user_key_prefers_id_then_user_id(self):
+        """Test users are keyed by id, falling back to user_id."""
+        assert _user_key({"id": 7, "user_id": "u"}) == ("id", "7")
+        assert _user_key({"id": None, "user_id": "u"}) == ("user_id", "u")
 
     def test_make_tagged_name_with_name(self):
         """Test tagged name with friendly name."""
@@ -417,16 +463,18 @@ class TestAsyncGetUsercodes:
 
     async def test_returns_tagged_codes(self, provider):
         """Test tagged users are returned with correct slot numbers."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user("10", "[KM:1] Guest", "1234"),
-                    _make_user("11", "[KM:2] Family", "5678"),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "[KM:1] Guest", "1234"),
+                        _make_user("11", "[KM:2] Family", "5678"),
+                    ]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 2
         assert result[0].slot_num == 1
         assert result[0].code == "1234"
@@ -436,21 +484,24 @@ class TestAsyncGetUsercodes:
         assert result[1].name == "Family"
 
     async def test_empty_users(self, provider):
-        """Test returns empty list when no users."""
-        provider.hass.services.async_call.return_value = {"lock.akuvox_relay_a": {"users": []}}
+        """Test a successful empty user list reports every managed slot vacant."""
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": []}}
+        )
         result = await provider.async_get_usercodes()
-        assert result == []
+        assert result == [CodeSlot(slot_num=n, code=None, in_use=False) for n in range(1, 7)]
+        assert provider.hass.services.async_call.call_count == 1
 
     async def test_service_error_returns_empty(self, provider):
         """Test returns empty list on service error."""
         provider.hass.services.async_call.side_effect = HomeAssistantError("boom")
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert result == []
 
     async def test_non_dict_response(self, provider):
         """Test returns empty list on non-dict response."""
         provider.hass.services.async_call.return_value = None
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert result == []
 
     async def test_non_dict_entity_response(self, provider):
@@ -458,12 +509,12 @@ class TestAsyncGetUsercodes:
         provider.hass.services.async_call.return_value = {
             "lock.akuvox_relay_a": "unexpected_string"
         }
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert result == []
 
     async def test_tags_untagged_users_via_modify(self, provider):
         """Test untagged users with PINs get tagged via modify_user."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             # list_users response
             {
                 "lock.akuvox_relay_a": {
@@ -474,16 +525,16 @@ class TestAsyncGetUsercodes:
             },
             # modify_user call (tagging)
             None,
-        ]
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].slot_num == 1
         assert result[0].code == "1234"
         assert result[0].name == "Front Door Guest"
 
         # Verify modify_user was called with the tagged name
-        modify_call = provider.hass.services.async_call.call_args_list[1]
+        modify_call = _write_calls(provider)[0]
         assert modify_call == call(
             AKUVOX_DOMAIN,
             "modify_user",
@@ -494,108 +545,118 @@ class TestAsyncGetUsercodes:
 
     async def test_untagged_users_without_pin_ignored(self, provider):
         """Test untagged users without a PIN are not assigned slots."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user("10", "No PIN User", ""),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "No PIN User", ""),
+                    ]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert result == []
 
     async def test_cloud_users_filtered_out(self, provider):
         """Test cloud-provisioned users are excluded."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user("10", "[KM:1] Local", "1234", source_type="1"),
-                    _make_user("20", "Cloud User", "5678", source_type="2"),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "[KM:1] Local", "1234", source_type="1"),
+                        _make_user("20", "Cloud User", "5678", source_type="2"),
+                    ]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].slot_num == 1
         assert result[0].name == "Local"
 
     async def test_x916_local_users_accepted(self, provider):
         """X916 pattern: source_type None, user_type '-1' accepted as local."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user(
-                        "10",
-                        "[KM:1] Local",
-                        "1234",
-                        source_type=None,
-                        user_type="-1",
-                    ),
-                    _make_user(
-                        "20",
-                        "Cloud User",
-                        "5678",
-                        source_type=None,
-                        user_type="0",
-                    ),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user(
+                            "10",
+                            "[KM:1] Local",
+                            "1234",
+                            source_type=None,
+                            user_type="-1",
+                        ),
+                        _make_user(
+                            "20",
+                            "Cloud User",
+                            "5678",
+                            source_type=None,
+                            user_type="0",
+                        ),
+                    ]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].slot_num == 1
         assert result[0].name == "Local"
 
     async def test_tagged_outside_managed_range_ignored(self, provider):
         """Test tagged users outside managed range are excluded."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user("10", "[KM:1] InRange", "1234"),
-                    _make_user("11", "[KM:99] OutOfRange", "5678"),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "[KM:1] InRange", "1234"),
+                        _make_user("11", "[KM:99] OutOfRange", "5678"),
+                    ]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].slot_num == 1
 
     async def test_untagged_no_available_slot(self, provider):
         """Test untagged users are skipped when no slots available."""
         # Config: slots 1-6, fill all 6 tagged
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user(str(i), f"[KM:{i}] User{i}", f"{1000 + i}") for i in range(1, 7)
-                ]
-                + [_make_user("99", "Overflow", "9999")]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user(str(i), f"[KM:{i}] User{i}", f"{1000 + i}") for i in range(1, 7)
+                    ]
+                    + [_make_user("99", "Overflow", "9999")]
+                }
             }
-        }
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 6
 
     async def test_tagging_failure_still_returns_code(self, provider):
         """Test that tagging failure doesn't prevent code from being returned."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             # list_users
             {"lock.akuvox_relay_a": {"users": [_make_user("10", "FailTag", "1234")]}},
             # modify_user raises
             HomeAssistantError("modify failed"),
-        ]
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].slot_num == 1
         assert result[0].code == "1234"
 
     async def test_mixed_tagged_and_untagged(self, provider):
         """Test mixed tagged/untagged users are handled correctly."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             # list_users
             {
                 "lock.akuvox_relay_a": {
@@ -607,9 +668,9 @@ class TestAsyncGetUsercodes:
             },
             # modify_user for tagging (slot 1, since 2 is taken)
             None,
-        ]
+        )
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 2
         slots = {r.slot_num for r in result}
         assert slots == {1, 2}
@@ -620,9 +681,177 @@ class TestAsyncGetUsercodes:
             "users": [_make_user("10", "[KM:1] Direct", "1234")]
         }
 
-        result = await provider.async_get_usercodes()
+        result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
         assert result[0].name == "Direct"
+
+
+class TestAkuvoxVacancyReporting:
+    """Tests for confirmed vacancy reporting on virtual slots."""
+
+    async def test_partially_occupied_range(self, provider):
+        """Test unoccupied managed slots are reported vacant."""
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "[KM:2] Guest", "1234"),
+                        _make_user("11", "[KM:5] Family", "5678"),
+                        _make_user("12", "[KM:9] Outside", "9999"),
+                        _make_user("13", "Cloud User", "4321", source_type="2"),
+                    ]
+                }
+            }
+        )
+
+        result = await provider.async_get_usercodes()
+
+        assert [(r.slot_num, r.in_use) for r in _occupied(result)] == [(2, True), (5, True)]
+        assert _vacant(result) == [1, 3, 4, 6]
+
+    async def test_users_on_later_pages_are_not_vacant(self, provider):
+        """Test users beyond the first page occupy their slots."""
+        users = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(20, 30)]
+        users.append(_make_user("40", "[KM:3] Late", "1234"))
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": users}}
+        )
+
+        result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in _occupied(result)] == [3]
+        assert _vacant(result) == [1, 2, 4, 5, 6]
+        pages = [
+            (c.kwargs.get("service_data") or {}).get("page")
+            for c in provider.hass.services.async_call.call_args_list
+        ]
+        assert pages == [None, 1, 2, 3]
+
+    async def test_cleared_slot_is_vacant_on_next_snapshot(self, provider):
+        """Test a deleted virtual user is reported vacant on the next read."""
+        users = [_make_user("10", "[KM:1] Guest", "1234")]
+
+        async def _call(domain, service, service_data=None, **kwargs):
+            if service == "list_users":
+                page = (service_data or {}).get("page") or 1
+                return {"lock.akuvox_relay_a": {"users": list(users) if page == 1 else []}}
+            if service == "delete_user":
+                users[:] = [u for u in users if u["id"] != service_data["id"]]
+            return None
+
+        provider.hass.services.async_call.side_effect = _call
+
+        before = await provider.async_get_usercodes()
+        assert 1 not in _vacant(before)
+        assert await provider.async_clear_usercode(1) is True
+        after = await provider.async_get_usercodes()
+        assert _vacant(after) == [1, 2, 3, 4, 5, 6]
+
+    async def test_tagging_failure_slot_not_vacant(self, provider):
+        """Test a slot assigned during a failed tag write is not reported vacant."""
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": [_make_user("10", "FailTag", "1234")]}},
+            HomeAssistantError("modify failed"),
+        )
+
+        result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in _occupied(result)] == [1]
+        assert _vacant(result) == [2, 3, 4, 5, 6]
+
+    @pytest.mark.parametrize(
+        "bad_page",
+        [
+            HomeAssistantError("page failed"),
+            None,
+            {"lock.akuvox_relay_a": {}},
+            {"lock.akuvox_relay_a": {"users": "bad"}},
+            {"lock.akuvox_relay_a": {"users": ["bad"]}},
+        ],
+    )
+    async def test_incomplete_page_walk_reports_no_vacancy(self, provider, bad_page):
+        """Test a failed or invalid page keeps unreported slots unconfirmed."""
+        baseline = {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}}
+        provider.hass.services.async_call.side_effect = [baseline, baseline, bad_page]
+
+        result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in result] == [1]
+        assert _vacant(result) == []
+
+    async def test_page_parameter_ignored_reports_no_vacancy(self, provider):
+        """Test a device that repeats the same page never confirms vacancy."""
+        provider.hass.services.async_call.return_value = {
+            "lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}
+        }
+
+        result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in result] == [1]
+        assert _vacant(result) == []
+
+    async def test_page_limit_reports_no_vacancy(self, provider):
+        """Test the page walk limit keeps unreported slots unconfirmed."""
+        users = [_make_user(str(i), f"[KM:{i}] User", "1234") for i in range(1, 3)]
+
+        async def _call(domain, service, service_data=None, **kwargs):
+            page = (service_data or {}).get("page")
+            if page is None:
+                return {"lock.akuvox_relay_a": {"users": users}}
+            return {"lock.akuvox_relay_a": {"users": [_make_user(f"p{page}", "Cloud", "", "2")]}}
+
+        provider.hass.services.async_call.side_effect = _call
+        with patch("custom_components.keymaster.providers.akuvox._MAX_USER_PAGES", 3):
+            result = await provider.async_get_usercodes()
+
+        assert [r.slot_num for r in result] == [1, 2]
+        assert provider.hass.services.async_call.call_count == 4
+
+    @pytest.mark.parametrize(
+        "bad_response",
+        [
+            HomeAssistantError("boom"),
+            None,
+            {"lock.akuvox_relay_a": {}},
+            {"lock.akuvox_relay_a": {"users": None}},
+            {"lock.akuvox_relay_a": {"users": [None]}},
+        ],
+    )
+    async def test_failed_read_is_not_empty(self, provider, bad_response):
+        """Test failed reads report nothing and block set, clear and get."""
+        if isinstance(bad_response, Exception):
+            provider.hass.services.async_call.side_effect = bad_response
+        else:
+            provider.hass.services.async_call.return_value = bad_response
+
+        assert await provider.async_get_usercodes() == []
+        assert await provider.async_get_usercode(1) is None
+        assert await provider.async_set_usercode(1, "1234") is False
+        assert await provider.async_clear_usercode(1) is False
+        assert _write_calls(provider) == []
+
+    async def test_clear_unconfirmed_when_list_incomplete(self, provider):
+        """Test clear does not report success for a user it could not rule out."""
+        baseline = {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:2] Other", "1")]}}
+        provider.hass.services.async_call.side_effect = [
+            baseline,
+            baseline,
+            HomeAssistantError("page failed"),
+        ]
+
+        assert await provider.async_clear_usercode(1) is False
+        assert _write_calls(provider) == []
+
+    async def test_clear_finds_user_on_later_page(self, provider):
+        """Test clear deletes a tagged user found beyond the first page."""
+        users = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(20, 30)]
+        users.append(_make_user("40", "[KM:3] Late", "1234"))
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": users}}, None
+        )
+
+        assert await provider.async_clear_usercode(3) is True
+        assert _write_calls(provider)[0].kwargs["service_data"] == {"id": "40"}
 
 
 # ---------------------------------------------------------------------------
@@ -709,17 +938,17 @@ class TestAsyncSetUsercode:
 
     async def test_set_new_code(self, provider):
         """Test setting a code on an empty slot creates a new user."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             # list_users: no existing user for slot 1
             {"lock.akuvox_relay_a": {"users": []}},
             # add_user
             None,
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "1234", "Guest")
         assert result is True
 
-        add_call = provider.hass.services.async_call.call_args_list[1]
+        add_call = _write_calls(provider)[0]
         assert add_call == call(
             AKUVOX_DOMAIN,
             "add_user",
@@ -735,17 +964,17 @@ class TestAsyncSetUsercode:
 
     async def test_update_existing_code(self, provider):
         """Test updating an existing user's code."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             # list_users: existing user for slot 1
             {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}},
             # modify_user
             None,
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "5678")
         assert result is True
 
-        modify_call = provider.hass.services.async_call.call_args_list[1]
+        modify_call = _write_calls(provider)[0]
         assert modify_call == call(
             AKUVOX_DOMAIN,
             "modify_user",
@@ -760,30 +989,30 @@ class TestAsyncSetUsercode:
 
     async def test_update_existing_with_new_name(self, provider):
         """Test updating both name and code on existing user."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] OldName", "1234")]}},
             None,
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "5678", "NewName")
         assert result is True
 
-        modify_call = provider.hass.services.async_call.call_args_list[1]
+        modify_call = _write_calls(provider)[0]
         assert modify_call[1]["service_data"]["name"] == "[KM:1] NewName"
 
     async def test_set_code_service_error(self, provider):
         """Test set_usercode returns False on service error."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {"lock.akuvox_relay_a": {"users": []}},
             HomeAssistantError("add failed"),
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "1234")
         assert result is False
 
     async def test_set_code_skips_cloud_users(self, provider):
         """Test set_usercode ignores cloud users when searching."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {
                 "lock.akuvox_relay_a": {
                     "users": [
@@ -793,17 +1022,17 @@ class TestAsyncSetUsercode:
             },
             # add_user (creates new since cloud user was skipped)
             None,
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "5678", "Local")
         assert result is True
 
-        add_call = provider.hass.services.async_call.call_args_list[1]
+        add_call = _write_calls(provider)[0]
         assert add_call[0][1] == "add_user"
 
     async def test_set_code_skips_x916_cloud_users(self, provider):
         """X916 pattern: cloud users skipped, triggers add_user."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {
                 "lock.akuvox_relay_a": {
                     "users": [
@@ -818,12 +1047,12 @@ class TestAsyncSetUsercode:
                 }
             },
             None,
-        ]
+        )
 
         result = await provider.async_set_usercode(1, "5678", "Local")
         assert result is True
 
-        add_call = provider.hass.services.async_call.call_args_list[1]
+        add_call = _write_calls(provider)[0]
         assert add_call[0][1] == "add_user"
 
 
@@ -835,16 +1064,16 @@ class TestAsyncClearUsercode:
 
     async def test_clear_existing_code(self, provider):
         """Test clearing an existing user code deletes the user."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}},
             # delete_user
             None,
-        ]
+        )
 
         result = await provider.async_clear_usercode(1)
         assert result is True
 
-        delete_call = provider.hass.services.async_call.call_args_list[1]
+        delete_call = _write_calls(provider)[0]
         assert delete_call == call(
             AKUVOX_DOMAIN,
             "delete_user",
@@ -855,55 +1084,61 @@ class TestAsyncClearUsercode:
 
     async def test_clear_nonexistent_code(self, provider):
         """Test clearing a code that doesn't exist returns True."""
-        provider.hass.services.async_call.return_value = {"lock.akuvox_relay_a": {"users": []}}
+        provider.hass.services.async_call.side_effect = _device(
+            {"lock.akuvox_relay_a": {"users": []}}
+        )
 
         result = await provider.async_clear_usercode(5)
         assert result is True
 
     async def test_clear_code_service_error(self, provider):
         """Test clear_usercode returns False on service error."""
-        provider.hass.services.async_call.side_effect = [
+        provider.hass.services.async_call.side_effect = _device(
             {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}},
             HomeAssistantError("delete failed"),
-        ]
+        )
 
         result = await provider.async_clear_usercode(1)
         assert result is False
 
     async def test_clear_skips_cloud_users(self, provider):
         """Test clear_usercode ignores cloud users."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user("10", "Cloud User", "1234", source_type="2"),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user("10", "Cloud User", "1234", source_type="2"),
+                    ]
+                }
             }
-        }
+        )
 
         result = await provider.async_clear_usercode(1)
         assert result is True
         # Only list_users was called, no delete_user
-        assert provider.hass.services.async_call.call_count == 1
+        assert _write_calls(provider) == []
 
     async def test_clear_skips_x916_cloud_users(self, provider):
         """X916 pattern: cloud users (source_type=None, user_type='0') skipped."""
-        provider.hass.services.async_call.return_value = {
-            "lock.akuvox_relay_a": {
-                "users": [
-                    _make_user(
-                        "10",
-                        "Cloud User",
-                        "1234",
-                        source_type=None,
-                        user_type="0",
-                    ),
-                ]
+        provider.hass.services.async_call.side_effect = _device(
+            {
+                "lock.akuvox_relay_a": {
+                    "users": [
+                        _make_user(
+                            "10",
+                            "Cloud User",
+                            "1234",
+                            source_type=None,
+                            user_type="0",
+                        ),
+                    ]
+                }
             }
-        }
+        )
 
         result = await provider.async_clear_usercode(1)
         assert result is True
-        assert provider.hass.services.async_call.call_count == 1
+        assert _write_calls(provider) == []
 
 
 # ---------------------------------------------------------------------------
