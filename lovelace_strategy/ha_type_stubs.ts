@@ -5,11 +5,19 @@ import {
   MessageBase,
 } from "home-assistant-js-websocket";
 
+export interface HassUser {
+  id?: string;
+  name?: string;
+  is_admin?: boolean;
+  is_owner?: boolean;
+}
+
 export interface HomeAssistant {
   config: HassConfig;
   connection: Connection;
   resources: object;
   states: HassEntities;
+  user?: HassUser;
   callService(domain: string, service: string, data?: object): Promise<void>;
   callWS<T>(msg: MessageBase): Promise<T>;
 }

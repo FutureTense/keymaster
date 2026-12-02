@@ -1,6 +1,7 @@
 import { KeymasterDashboardStrategy } from "./dashboard-strategy";
-import { KeymasterViewStrategy } from "./view-strategy";
+import { KeymasterPinRow } from "./pin-row";
 import { KeymasterSectionStrategy } from "./section-strategy";
+import { KeymasterViewStrategy } from "./view-strategy";
 
 // Thin subclasses for alias registrations — customElements.define() requires
 // a unique constructor per name.
@@ -17,6 +18,7 @@ declare global {
     "ll-strategy-dashboard-keymaster-dashboard": KeymasterDashboardStrategyAlias;
     "ll-strategy-view-keymaster-view": KeymasterViewStrategyAlias;
     "ll-strategy-section-keymaster-section": KeymasterSectionStrategyAlias;
+    "keymaster-pin-row": KeymasterPinRow;
   }
 }
 
@@ -58,4 +60,7 @@ if (!customElements.get("ll-strategy-section-keymaster-section")) {
     "ll-strategy-section-keymaster-section",
     KeymasterSectionStrategyAlias,
   );
+}
+if (!customElements.get("keymaster-pin-row")) {
+  customElements.define("keymaster-pin-row", KeymasterPinRow);
 }
