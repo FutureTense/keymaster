@@ -603,7 +603,9 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         If a user already exists for the given slot, the PIN (and
         optionally the name) is updated via ``modify_user``.  Otherwise
-        a new user is created via ``add_user``.
+        a new user is created via ``add_user``, but only when the complete
+        user list was read; an incomplete list could hide the slot's user
+        and adding would create a duplicate.
         """
         snapshot = await self._async_list_users()
         if snapshot is None:
@@ -612,7 +614,7 @@ class AkuvoxLockProvider(BaseLockProvider):
                 slot_num,
             )
             return False
-        users, _complete = snapshot
+        users, complete = snapshot
 
         existing_device_id: str | None = None
         existing_friendly_name: str | None = None
@@ -625,6 +627,13 @@ class AkuvoxLockProvider(BaseLockProvider):
                 existing_device_id = str(user.get("id", ""))
                 existing_friendly_name = friendly
                 break
+
+        if not existing_device_id and not complete:
+            _LOGGER.error(
+                "[AkuvoxProvider] Unable to set slot %s: user list incomplete",
+                slot_num,
+            )
+            return False
 
         effective_name = name or existing_friendly_name
         tagged_name = _make_tagged_name(slot_num, effective_name)

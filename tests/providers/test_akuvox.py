@@ -872,6 +872,47 @@ class TestAkuvoxVacancyReporting:
         assert await provider.async_clear_usercode(1) is False
         assert _write_calls(provider) == []
 
+    async def test_set_refuses_add_when_list_incomplete(self, provider):
+        """Test set does not add a user when the slot's user may be on a missed page."""
+        page1 = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(20, 30)]
+        baseline = {"lock.akuvox_relay_a": {"users": page1}}
+        # The slot's tagged user lives on page 2, which fails to load.
+        provider.hass.services.async_call.side_effect = [
+            baseline,
+            baseline,
+            HomeAssistantError("page failed"),
+        ]
+
+        assert await provider.async_set_usercode(3, "9999", "Guest") is False
+        assert _write_calls(provider) == []
+
+    async def test_set_modifies_user_found_on_incomplete_list(self, provider):
+        """Test set still updates a slot user that was positively found."""
+        baseline = {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:3] Guest", "1")]}}
+        provider.hass.services.async_call.side_effect = [
+            baseline,
+            baseline,
+            HomeAssistantError("page failed"),
+            None,
+        ]
+
+        assert await provider.async_set_usercode(3, "9999") is True
+        assert [c.args[1] for c in _write_calls(provider)] == ["modify_user"]
+
+    async def test_ignored_page_short_list_allows_set_and_clear(self, provider):
+        """Test writes to absent slots work on a device that ignores ``page``."""
+        listing = {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1")]}}
+
+        async def _call(domain, service, service_data=None, **kwargs):
+            return listing if service == "list_users" else None
+
+        provider.hass.services.async_call.side_effect = _call
+
+        assert await provider.async_clear_usercode(2) is True
+        assert _write_calls(provider) == []
+        assert await provider.async_set_usercode(2, "9999", "New") is True
+        assert [c.args[1] for c in _write_calls(provider)] == ["add_user"]
+
     async def test_clear_finds_user_on_later_page(self, provider):
         """Test clear deletes a tagged user found beyond the first page."""
         users = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(20, 30)]
