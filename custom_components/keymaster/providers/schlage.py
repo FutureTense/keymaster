@@ -21,6 +21,7 @@ import re
 from typing import Any, cast
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
+from custom_components.keymaster.exceptions import UsercodeReadError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
@@ -542,11 +543,17 @@ class SchlageLockProvider(BaseLockProvider):
         range are returned.  Tagged codes outside the range and untagged
         codes that cannot be assigned to a managed slot are left untouched.
         After a successful read, every other managed slot is reported as
-        vacant (``in_use=False``); a failed read reports no vacancies.
+        vacant (``in_use=False``).
+
+        Raises:
+            UsercodeReadError: The codes could not be read, or a tagging write
+                failed so the lock may no longer match what was read.  Codes
+                that were read are attached as ``observed``.
+
         """
         codes = await self._async_get_codes()
         if codes is None:
-            return []
+            raise UsercodeReadError("Unable to read Schlage codes")
 
         # Determine the managed slot range from the keymaster config.
         slot_start: int = self.keymaster_config_entry.data.get(CONF_START, 1)
@@ -561,13 +568,16 @@ class SchlageLockProvider(BaseLockProvider):
             untagged, assigned_slots, managed_range, slot_start, result
         )
 
-        if snapshot_current:
-            reported = {code_slot.slot_num for code_slot in result}
-            result.extend(
-                CodeSlot(slot_num=slot_num, code=None, in_use=False)
-                for slot_num in sorted(managed_range - reported)
+        if not snapshot_current:
+            raise UsercodeReadError(
+                "Schlage codes changed while tagging untagged codes", observed=result
             )
 
+        reported = {code_slot.slot_num for code_slot in result}
+        result.extend(
+            CodeSlot(slot_num=slot_num, code=None, in_use=False)
+            for slot_num in sorted(managed_range - reported)
+        )
         return result
 
     async def async_get_usercode(self, slot_num: int) -> CodeSlot | None:

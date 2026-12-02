@@ -22,6 +22,7 @@ import re
 from typing import TYPE_CHECKING, Any, cast
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
+from custom_components.keymaster.exceptions import UsercodeReadError
 from homeassistant.core import Event
 from homeassistant.exceptions import HomeAssistantError
 
@@ -447,12 +448,17 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         Only codes whose slot numbers fall within the configured managed
         range are returned.  When the complete user list was read, every
-        other managed slot is reported as vacant (``in_use=False``); a
-        failed or incomplete read reports no vacancies.
+        other managed slot is reported as vacant (``in_use=False``).
+
+        Raises:
+            UsercodeReadError: The user list could not be read completely.
+                Tagged users that were read are attached as ``observed``;
+                untagged users are not tagged from an incomplete list.
+
         """
         snapshot = await self._async_list_users()
         if snapshot is None:
-            return []
+            raise UsercodeReadError("Unable to read Akuvox users")
         users, complete = snapshot
 
         slot_start: int = self.keymaster_config_entry.data.get(CONF_START, 1)
@@ -478,8 +484,10 @@ class AkuvoxLockProvider(BaseLockProvider):
             if slot_num is not None:
                 tagged.append((device_id, pin, slot_num, friendly_name))
                 assigned_slots.add(slot_num)
-            elif pin:
-                # Only track untagged users that have a PIN set.
+            elif pin and complete:
+                # Only track untagged users that have a PIN set.  Slots are
+                # not assigned from an incomplete list, where a missed tagged
+                # user could already own the slot.
                 untagged.append((device_id, pin, name))
 
         # Emit already-tagged codes that fall within the managed range.
@@ -545,13 +553,14 @@ class AkuvoxLockProvider(BaseLockProvider):
                 )
             )
 
-        if complete:
-            reported = {code_slot.slot_num for code_slot in result}
-            result.extend(
-                CodeSlot(slot_num=slot_num, code=None, in_use=False)
-                for slot_num in sorted(managed_range - reported)
-            )
+        if not complete:
+            raise UsercodeReadError("Akuvox user list is incomplete", observed=result)
 
+        reported = {code_slot.slot_num for code_slot in result}
+        result.extend(
+            CodeSlot(slot_num=slot_num, code=None, in_use=False)
+            for slot_num in sorted(managed_range - reported)
+        )
         return result
 
     async def async_get_usercode(self, slot_num: int) -> CodeSlot | None:

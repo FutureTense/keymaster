@@ -3842,6 +3842,7 @@ class TestUpdateLockDataBackoff:
             coordinator.kmlocks = {}
             coordinator._consecutive_failures = {}
             coordinator._next_retry_time = {}
+            coordinator._usercode_read_failed_entry_ids = set()
             return coordinator
 
     @pytest.fixture

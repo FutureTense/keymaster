@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from custom_components.keymaster.const import CONF_REDACT_SLOT_NAMES
+from custom_components.keymaster.exceptions import UsercodeReadError
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.schlage import (
     SchlageLockProvider,
@@ -67,6 +68,13 @@ def schlage_provider(mock_hass, mock_entity_registry, mock_device_registry, mock
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+async def _read_failure(provider: SchlageLockProvider) -> list[CodeSlot]:
+    """Assert a code read fails and return the slots it did observe."""
+    with pytest.raises(UsercodeReadError) as err:
+        await provider.async_get_usercodes()
+    return err.value.observed
 
 
 def _occupied(result: list[CodeSlot]) -> list[CodeSlot]:
@@ -860,25 +868,25 @@ class TestGetUsercodes:
         assert codes == [CodeSlot(slot_num=n, code=None, in_use=False) for n in range(1, 7)]
 
     async def test_get_usercodes_service_error(self, schlage_provider):
-        """Test returns empty list on service error."""
+        """Test a service error raises instead of reporting an empty lock."""
         schlage_provider.hass.services.async_call = AsyncMock(
             side_effect=HomeAssistantError("API error")
         )
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert codes == []
 
     async def test_get_usercodes_non_dict_response(self, schlage_provider):
-        """Test returns empty list when service returns a non-dict response."""
+        """Test a non-dict service response raises."""
         schlage_provider.hass.services.async_call = AsyncMock(return_value=None)
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert codes == []
 
     async def test_get_usercodes_non_dict_entity_response(self, schlage_provider):
-        """Test returns empty list when entity response wrapper is not a dict."""
+        """Test a non-dict entity response raises."""
         schlage_provider.hass.services.async_call = AsyncMock(
             return_value={"lock.schlage_front_door": "unexpected_string"}
         )
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert codes == []
 
     async def test_get_usercodes_tagging_failure_skips_code(self, schlage_provider):
@@ -899,7 +907,7 @@ class TestGetUsercodes:
             raise HomeAssistantError("Tag failed")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         # Code is not returned because tagging failed — avoids slot drift
         assert len(codes) == 0
 
@@ -919,7 +927,7 @@ class TestGetUsercodes:
             raise RuntimeError("Underlying transport broken")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert len(codes) == 0
 
     async def test_get_usercodes_initial_delete_cancelled_error_propagates(self, schlage_provider):
@@ -939,7 +947,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
         with pytest.raises(asyncio.CancelledError):
-            _occupied(await schlage_provider.async_get_usercodes())
+            await _read_failure(schlage_provider)
 
     async def test_get_usercodes_partial_tagging_add_failure(self, schlage_provider):
         """Test delete_code success followed by add_code failure triggers rollback."""
@@ -968,7 +976,7 @@ class TestGetUsercodes:
             pytest.fail(f"Unexpected service call #{idx}")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         # Code is not returned because tagging was rolled back
         assert len(codes) == 0
         # get_codes + delete(original) + add(tagged fail) + add(rollback original)
@@ -1006,7 +1014,7 @@ class TestGetUsercodes:
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
 
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert len(codes) == 0
         assert call_count == 4
 
@@ -1043,7 +1051,7 @@ class TestGetUsercodes:
             pytest.fail(f"Unexpected service call #{idx}")
 
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
-        codes = _occupied(await schlage_provider.async_get_usercodes())
+        codes = await _read_failure(schlage_provider)
         assert len(codes) == 0
         assert call_count == 4
 
@@ -1091,9 +1099,8 @@ class TestGetUsercodes:
         schlage_provider.hass.services.async_call = AsyncMock(side_effect=mock_service_call)
 
         # First poll: partial failure triggers rollback
-        # The lock may not match the snapshot after a failed tag, so no vacancy.
-        codes_first = await schlage_provider.async_get_usercodes()
-        assert codes_first == []
+        # The lock may not match the snapshot after a failed tag, so the read fails.
+        assert await _read_failure(schlage_provider) == []
 
         # Second poll: retry tagging succeeds
         codes_second = _occupied(await schlage_provider.async_get_usercodes())
@@ -1982,7 +1989,7 @@ class TestSchlageVacancyReporting:
             mock = AsyncMock(return_value=bad_response)
         schlage_provider.hass.services.async_call = mock
 
-        assert await schlage_provider.async_get_usercodes() == []
+        assert await _read_failure(schlage_provider) == []
         assert await schlage_provider.async_get_usercode(1) is None
         assert await schlage_provider.async_set_usercode(1, "1234") is False
         assert await schlage_provider.async_clear_usercode(1) is False

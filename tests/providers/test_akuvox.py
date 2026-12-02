@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from custom_components.keymaster.exceptions import UsercodeReadError
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.akuvox import (
     AKUVOX_DOMAIN,
@@ -492,25 +493,26 @@ class TestAsyncGetUsercodes:
         assert result == [CodeSlot(slot_num=n, code=None, in_use=False) for n in range(1, 7)]
         assert provider.hass.services.async_call.call_count == 1
 
-    async def test_service_error_returns_empty(self, provider):
-        """Test returns empty list on service error."""
+    async def test_service_error_raises(self, provider):
+        """Test a service error raises instead of reporting an empty lock."""
         provider.hass.services.async_call.side_effect = HomeAssistantError("boom")
-        result = _occupied(await provider.async_get_usercodes())
-        assert result == []
+        with pytest.raises(UsercodeReadError) as err:
+            await provider.async_get_usercodes()
+        assert err.value.observed == []
 
     async def test_non_dict_response(self, provider):
-        """Test returns empty list on non-dict response."""
+        """Test a non-dict response raises."""
         provider.hass.services.async_call.return_value = None
-        result = _occupied(await provider.async_get_usercodes())
-        assert result == []
+        with pytest.raises(UsercodeReadError):
+            await provider.async_get_usercodes()
 
     async def test_non_dict_entity_response(self, provider):
-        """Test returns empty list when per-entity response is not a dict."""
+        """Test a non-dict per-entity response raises."""
         provider.hass.services.async_call.return_value = {
             "lock.akuvox_relay_a": "unexpected_string"
         }
-        result = _occupied(await provider.async_get_usercodes())
-        assert result == []
+        with pytest.raises(UsercodeReadError):
+            await provider.async_get_usercodes()
 
     async def test_tags_untagged_users_via_modify(self, provider):
         """Test untagged users with PINs get tagged via modify_user."""
@@ -677,9 +679,13 @@ class TestAsyncGetUsercodes:
 
     async def test_response_unwrap_without_entity_key(self, provider):
         """Test response handling when not wrapped in entity key."""
-        provider.hass.services.async_call.return_value = {
-            "users": [_make_user("10", "[KM:1] Direct", "1234")]
-        }
+        users = [_make_user("10", "[KM:1] Direct", "1234")]
+
+        async def _call(domain, service, service_data=None, **kwargs):
+            page = (service_data or {}).get("page") or 1
+            return {"users": users if page == 1 else []}
+
+        provider.hass.services.async_call.side_effect = _call
 
         result = _occupied(await provider.async_get_usercodes())
         assert len(result) == 1
@@ -769,26 +775,34 @@ class TestAkuvoxVacancyReporting:
             {"lock.akuvox_relay_a": {"users": ["bad"]}},
         ],
     )
-    async def test_incomplete_page_walk_reports_no_vacancy(self, provider, bad_page):
-        """Test a failed or invalid page keeps unreported slots unconfirmed."""
-        baseline = {"lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}}
+    async def test_incomplete_page_walk_raises_with_observed(self, provider, bad_page):
+        """Test a failed or invalid page raises and does not tag from the partial list."""
+        baseline = {
+            "lock.akuvox_relay_a": {
+                "users": [
+                    _make_user("10", "[KM:1] Guest", "1234"),
+                    _make_user("11", "Untagged", "5678"),
+                ]
+            }
+        }
         provider.hass.services.async_call.side_effect = [baseline, baseline, bad_page]
 
-        result = await provider.async_get_usercodes()
+        with pytest.raises(UsercodeReadError) as err:
+            await provider.async_get_usercodes()
 
-        assert [r.slot_num for r in result] == [1]
-        assert _vacant(result) == []
+        assert err.value.observed == [CodeSlot(slot_num=1, code="1234", in_use=True, name="Guest")]
+        assert _write_calls(provider) == []
 
-    async def test_page_parameter_ignored_reports_no_vacancy(self, provider):
+    async def test_page_parameter_ignored_raises(self, provider):
         """Test a device that repeats the same page never confirms vacancy."""
         provider.hass.services.async_call.return_value = {
             "lock.akuvox_relay_a": {"users": [_make_user("10", "[KM:1] Guest", "1234")]}
         }
 
-        result = await provider.async_get_usercodes()
+        with pytest.raises(UsercodeReadError) as err:
+            await provider.async_get_usercodes()
 
-        assert [r.slot_num for r in result] == [1]
-        assert _vacant(result) == []
+        assert [r.slot_num for r in err.value.observed] == [1]
 
     async def test_page_limit_reports_no_vacancy(self, provider):
         """Test the page walk limit keeps unreported slots unconfirmed."""
@@ -801,10 +815,13 @@ class TestAkuvoxVacancyReporting:
             return {"lock.akuvox_relay_a": {"users": [_make_user(f"p{page}", "Cloud", "", "2")]}}
 
         provider.hass.services.async_call.side_effect = _call
-        with patch("custom_components.keymaster.providers.akuvox._MAX_USER_PAGES", 3):
-            result = await provider.async_get_usercodes()
+        with (
+            patch("custom_components.keymaster.providers.akuvox._MAX_USER_PAGES", 3),
+            pytest.raises(UsercodeReadError) as err,
+        ):
+            await provider.async_get_usercodes()
 
-        assert [r.slot_num for r in result] == [1, 2]
+        assert [r.slot_num for r in err.value.observed] == [1, 2]
         assert provider.hass.services.async_call.call_count == 4
 
     @pytest.mark.parametrize(
@@ -824,7 +841,8 @@ class TestAkuvoxVacancyReporting:
         else:
             provider.hass.services.async_call.return_value = bad_response
 
-        assert await provider.async_get_usercodes() == []
+        with pytest.raises(UsercodeReadError):
+            await provider.async_get_usercodes()
         assert await provider.async_get_usercode(1) is None
         assert await provider.async_set_usercode(1, "1234") is False
         assert await provider.async_clear_usercode(1) is False

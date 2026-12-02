@@ -180,6 +180,12 @@ class BaseLockProvider(ABC):
         """Get all user codes from the lock.
 
         Returns a list of CodeSlot objects representing the lock's code slots.
+
+        Raises:
+            UsercodeReadError: The code list could not be read completely.
+                Slots reported ``in_use=False`` by an earlier read are then
+                no longer trusted as vacant.
+
         """
 
     @abstractmethod
