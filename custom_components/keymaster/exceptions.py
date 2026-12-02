@@ -1,6 +1,13 @@
 """Exceptions for keymaster."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from homeassistant.exceptions import HomeAssistantError
+
+if TYPE_CHECKING:
+    from .providers._base import CodeSlot
 
 
 class ProviderNotConfiguredError(HomeAssistantError):
@@ -29,3 +36,16 @@ class LockDisconnected(HomeAssistantError):
 
 class LockOperationFailed(HomeAssistantError):
     """Raised when a lock operation fails."""
+
+
+class UsercodeReadError(HomeAssistantError):
+    """Raised when a provider cannot read a complete, trustworthy code list.
+
+    ``observed`` holds the slots that were positively read before the
+    failure; the occupancy of every other slot is unknown.
+    """
+
+    def __init__(self, message: str, observed: list[CodeSlot] | None = None) -> None:
+        """Initialize with a message and any slots that were read."""
+        super().__init__(message)
+        self.observed: list[CodeSlot] = list(observed or [])

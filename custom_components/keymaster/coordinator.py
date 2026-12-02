@@ -55,7 +55,7 @@ from .const import (
     VERSION,
     Synced,
 )
-from .exceptions import ProviderNotConfiguredError
+from .exceptions import ProviderNotConfiguredError, UsercodeReadError
 from .helpers import (
     Throttle,
     call_hass_service,
@@ -237,6 +237,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         self._pending_provider_unlock_event: set[str] = set()
         self._pending_provider_lock_event: set[str] = set()
         self._consecutive_failures: dict[str, int] = {}
+        self._usercode_read_failed_entry_ids: set[str] = set()
         self._next_retry_time: dict[str, dt] = {}
         self._deferred_notifications_shutting_down = False
         self._defer_refresh_listener_updates = False
@@ -676,7 +677,14 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         kmlock = self.kmlocks.get(entry_id)
         if kmlock is None:
             return None
-        return sanitized_lock_dict(kmlocks_to_dict(kmlock))
+        snapshot = sanitized_lock_dict(kmlocks_to_dict(kmlock))
+        # Lock-reported occupancy is runtime-only (not persisted) but is
+        # published by entities, so a change must still mark the lock dirty.
+        snapshot["slot_occupancy"] = {
+            slot_num: (kmslot.lock_in_use, kmslot.pin_unreadable)
+            for slot_num, kmslot in (kmlock.code_slots or {}).items()
+        }
+        return snapshot
 
     async def async_remove_data(self) -> None:
         """Remove stored data."""
@@ -2063,6 +2071,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             )
             code_slots[code_slot_num].synced = Synced.SYNCED
             code_slots[code_slot_num].last_code_set_at = utcnow()
+            # Occupancy is unconfirmed until the next read reports the new code.
+            code_slots[code_slot_num].lock_in_use = None
+            code_slots[code_slot_num].pin_unreadable = False
             self.async_schedule_keymaster_notifications([kmlock.keymaster_config_entry_id])
             return True
 
@@ -2714,7 +2725,17 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 for slot_num, kmslot in (kmlock.code_slots or {}).items()
             ]
         else:
-            usercodes = await kmlock.provider.async_get_usercodes()
+            try:
+                usercodes = await kmlock.provider.async_get_usercodes()
+            except UsercodeReadError as err:
+                usercodes = self._invalidate_lock_occupancy(kmlock, err)
+            else:
+                if keymaster_config_entry_id in self._usercode_read_failed_entry_ids:
+                    self._usercode_read_failed_entry_ids.discard(keymaster_config_entry_id)
+                    _LOGGER.info(
+                        "[Coordinator] %s: User code read recovered",
+                        kmlock.lock_name,
+                    )
         _LOGGER.debug(
             "[update_lock_data] %s: usercodes count: %s",
             kmlock.lock_name,
@@ -2722,6 +2743,31 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         )
 
         await self._update_code_slots(kmlock=kmlock, usercodes=usercodes)
+
+    def _invalidate_lock_occupancy(
+        self, kmlock: KeymasterLock, err: UsercodeReadError
+    ) -> list[CodeSlot]:
+        """Mark slot occupancy unconfirmed after an incomplete code read.
+
+        Returns the slots the provider did read so they can still be synced.
+        Local PINs and names are left untouched.
+        """
+        entry_id = kmlock.keymaster_config_entry_id
+        if entry_id in self._usercode_read_failed_entry_ids:
+            _LOGGER.debug(
+                "[Coordinator] %s: User code read still failing: %s", kmlock.lock_name, err
+            )
+        else:
+            self._usercode_read_failed_entry_ids.add(entry_id)
+            _LOGGER.warning(
+                "[Coordinator] %s: Unable to read user codes, slot occupancy is unconfirmed: %s",
+                kmlock.lock_name,
+                err,
+            )
+        for kmslot in (kmlock.code_slots or {}).values():
+            kmslot.lock_in_use = None
+            kmslot.pin_unreadable = False
+        return err.observed
 
     def _should_skip_pin_reads(self, kmlock: KeymasterLock) -> bool:
         """Return True if PIN reads are disabled for this lock."""

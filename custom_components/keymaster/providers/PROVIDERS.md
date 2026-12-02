@@ -102,6 +102,11 @@ async def async_is_connected(self) -> bool:
 
 Retrieves all user codes from the lock.
 
+If the code list cannot be read completely, raise `UsercodeReadError` (from
+`custom_components.keymaster.exceptions`) instead of returning a partial or
+empty list. Attach any slots that were read as `observed`; the coordinator
+syncs those and marks every other slot's occupancy as unconfirmed.
+
 ```python
 async def async_get_usercodes(self) -> list[CodeSlot]:
     """Get all user codes from ZHA lock."""
