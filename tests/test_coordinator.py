@@ -4610,7 +4610,7 @@ class TestSyncUsercodeRefreshMasked:
         result = await coordinator.clear_pin_from_lock(lock.keymaster_config_entry_id, 1)
         assert result is True
         assert 1 not in lock.masked_code_slots
-        assert km_slot.lock_in_use is False
+        assert km_slot.lock_in_use is None
         assert km_slot.pin_unreadable is False
 
     async def test_valid_pin_1111_not_treated_as_masked(self, sync_coordinator):
