@@ -1089,6 +1089,26 @@ class TestProviderFailureSyncReset:
         assert result is False
         assert lock.code_slots[1].synced == Synced.OUT_OF_SYNC
 
+    @pytest.mark.parametrize(("success", "expected"), [(True, None), (False, False)])
+    async def test_set_pin_on_lock_occupancy(
+        self, real_coordinator, lock_with_provider, success, expected
+    ):
+        """A successful set leaves occupancy unconfirmed; a failed set keeps it."""
+        lock, provider = lock_with_provider
+        provider.async_set_usercode = AsyncMock(return_value=success)
+        real_coordinator.kmlocks["test_entry"] = lock
+        lock.code_slots[1].lock_in_use = False
+
+        await real_coordinator.set_pin_on_lock(
+            config_entry_id="test_entry",
+            code_slot_num=1,
+            pin="5678",
+            override=True,
+        )
+
+        assert lock.code_slots[1].lock_in_use is expected
+        assert lock.code_slots[1].pin_unreadable is False
+
     async def test_clear_pin_from_lock_internal_failure_keeps_local_pin(
         self, real_coordinator, lock_with_provider
     ):

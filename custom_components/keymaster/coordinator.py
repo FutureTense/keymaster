@@ -2071,6 +2071,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             )
             code_slots[code_slot_num].synced = Synced.SYNCED
             code_slots[code_slot_num].last_code_set_at = utcnow()
+            # Occupancy is unconfirmed until the next read reports the new code.
+            code_slots[code_slot_num].lock_in_use = None
+            code_slots[code_slot_num].pin_unreadable = False
             self.async_schedule_keymaster_notifications([kmlock.keymaster_config_entry_id])
             return True
 
