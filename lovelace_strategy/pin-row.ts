@@ -35,9 +35,31 @@ export class KeymasterPinRow extends LitElement {
       justify-content: flex-end;
       gap: 4px;
       width: 100%;
+      max-width: 180px;
     }
-    ha-textfield {
+    .pin-input {
+      box-sizing: border-box;
       width: 100%;
+      min-width: 0;
+      height: 36px;
+      padding: 0 10px;
+      font-family: inherit;
+      font-size: var(--ha-font-size-m, 14px);
+      color: var(--primary-text-color);
+      background-color: var(
+        --mdc-text-field-fill-color,
+        var(--secondary-background-color, rgba(0, 0, 0, 0.05))
+      );
+      border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+      border-radius: var(--ha-border-radius-sm, 4px);
+      outline: none;
+    }
+    .pin-input:focus {
+      border-color: var(--primary-color);
+    }
+    .pin-input:disabled {
+      opacity: 0.5;
+      cursor: default;
     }
     .toggle-btn {
       background: none;
@@ -150,15 +172,16 @@ export class KeymasterPinRow extends LitElement {
     return html`
       <hui-generic-entity-row .hass=${this.hass} .config=${this._config}>
         <div class="pin-container">
-          <ha-textfield
+          <input
+            class="pin-input"
             .value=${value}
-            .type=${isPassword ? "password" : "text"}
-            .disabled=${unavailable}
-            .minLength=${attrs.min}
-            .maxLength=${attrs.max}
-            .pattern=${attrs.pattern}
+            type=${isPassword ? "password" : "text"}
+            ?disabled=${unavailable}
+            minlength=${attrs.min ?? nothing}
+            maxlength=${attrs.max ?? nothing}
+            pattern=${attrs.pattern ?? nothing}
             @change=${this._handleValueChanged}
-          ></ha-textfield>
+          />
           ${this._isAdmin
             ? html`
                 <button
