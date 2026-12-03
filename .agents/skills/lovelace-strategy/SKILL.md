@@ -64,9 +64,11 @@ and will not catch removed or changed HA internal web components (for example,
 
 When adding or modifying custom Lovelace cards or entity rows:
 
-1. **Prefer native HTML form controls** (`<input>`, `<button>`) styled with HA
-   CSS custom properties (`--primary-text-color`, `--divider-color`, etc.)
-   rather than HA's internal form web components.
+1. **Prefer HA's built-in web components** when they exist and are stable,
+   verifying them against a live HA instance; when an HA internal component is
+   missing, deprecated, or doesn't fit the requirement, engineer a clean
+   solution with native HTML controls (`<input>`, `<button>`) styled with HA
+   CSS custom properties (`--primary-text-color`, `--divider-color`, etc.).
 2. **Verify in a live Home Assistant Docker container** (`ghcr.io/home-assistant/home-assistant:stable`
    or a specific target release tag):
    - Mount `./custom_components/keymaster` into `/config/custom_components/keymaster:ro`
