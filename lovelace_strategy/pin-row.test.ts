@@ -83,10 +83,9 @@ describe("KeymasterPinRow", () => {
   it("renders masked by default with toggle button for admin users", async () => {
     const el = await mountPinRow(createMockHass({ isAdmin: true }));
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-      value: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector(
       "button.toggle-btn",
     ) as HTMLButtonElement | null;
@@ -101,9 +100,9 @@ describe("KeymasterPinRow", () => {
   it("hides the unmask button for non-admin users", async () => {
     const el = await mountPinRow(createMockHass({ isAdmin: false }));
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector("button.toggle-btn");
 
     expect(textfield.type).toBe("password");
@@ -118,9 +117,9 @@ describe("KeymasterPinRow", () => {
   it("toggles unmasking and auto-remasks after timeout for admins", async () => {
     const el = await mountPinRow(createMockHass({ isAdmin: true }));
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector(
       "button.toggle-btn",
     ) as HTMLButtonElement;
@@ -140,9 +139,9 @@ describe("KeymasterPinRow", () => {
 
   it("re-masks immediately when toggled a second time", async () => {
     const el = await mountPinRow(createMockHass({ isAdmin: true }));
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector(
       "button.toggle-btn",
     ) as HTMLButtonElement;
@@ -169,9 +168,9 @@ describe("KeymasterPinRow", () => {
     document.body.appendChild(el);
     await el.updateComplete;
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     expect(textfield.type).toBe("password");
   });
 
@@ -179,9 +178,9 @@ describe("KeymasterPinRow", () => {
     const hass = createMockHass({ state: "1234" });
     const el = await mountPinRow(hass);
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as HTMLElement & {
-      value: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
 
     // Unchanged value should not call service
     textfield.value = "1234";
@@ -200,10 +199,9 @@ describe("KeymasterPinRow", () => {
   it("disables controls when entity is unavailable", async () => {
     const el = await mountPinRow(createMockHass({ state: "unavailable" }));
 
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      disabled: boolean;
-      value: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector(
       "button.toggle-btn",
     ) as HTMLButtonElement;
@@ -239,9 +237,9 @@ describe("KeymasterPinRow", () => {
 
     privateEl._toggleUnmask();
     await el.updateComplete;
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     expect(textfield.type).toBe("password");
 
     el.hass = undefined;
@@ -252,9 +250,9 @@ describe("KeymasterPinRow", () => {
     const el = await mountPinRow(createMockHass({ isAdmin: true }), {
       remask_timeout: 0,
     });
-    const textfield = el.shadowRoot!.querySelector("ha-textfield") as unknown as {
-      type: string;
-    };
+    const textfield = el.shadowRoot!.querySelector(
+      "input.pin-input",
+    ) as HTMLInputElement;
     const btn = el.shadowRoot!.querySelector(
       "button.toggle-btn",
     ) as HTMLButtonElement;
