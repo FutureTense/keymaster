@@ -55,3 +55,31 @@ When altering card definitions or view strategies:
    ```bash
    python3 scripts/compare_lovelace_output.py
    ```
+
+## Live UI Verification (Docker + Playwright)
+
+Unit tests in Vitest/JSDOM do not run against the real Home Assistant frontend
+and will not catch removed or changed HA internal web components (for example,
+`<ha-textfield>` was removed in HA 2026.x in favor of `<ha-input>`).
+
+When adding or modifying custom Lovelace cards or entity rows:
+
+1. **Prefer native HTML form controls** (`<input>`, `<button>`) styled with HA
+   CSS custom properties (`--primary-text-color`, `--divider-color`, etc.)
+   rather than HA's internal form web components.
+2. **Verify in a live Home Assistant Docker container** (`ghcr.io/home-assistant/home-assistant:stable`
+   or a specific target release tag):
+   - Mount `./custom_components/keymaster` into `/config/custom_components/keymaster:ro`
+     and use a gitignored `./dev_config` directory for `/config`.
+   - Copy the rebuilt `custom_components/keymaster/www/generated/keymaster.js`
+     to `dev_config/www/keymaster.js` and load it via
+     `frontend: extra_module_url: [/local/keymaster.js]`.
+   - Configure `demo:` or `input_text:` entities and a YAML dashboard
+     (`lovelace: dashboards:`) referencing the custom card/row.
+3. **Verify rendering and interactions with Playwright (or Chrome)**:
+   - Confirm zero browser console errors.
+   - Verify all relevant UI states (e.g., default/toggled, admin vs. non-admin,
+     unavailable/disabled) and capture screenshots to visually inspect alignment
+     and styling before opening a PR.
+   - Keep `dev_config/` and any local `docker-compose.dev.yml` out of git
+     (e.g., via `.git/info/exclude`).
