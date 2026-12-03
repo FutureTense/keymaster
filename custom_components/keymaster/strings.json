@@ -21,10 +21,12 @@
           "parent": "keymaster Parent Lock (optional)",
           "notify_script": "Notification Script",
           "hide_pins": "Hide PINs in UI",
-          "skip_pin_reads": "Skip PIN reads"
+          "skip_pin_reads": "Skip PIN reads",
+          "akuvox_non_paginated_user_list": "Akuvox user list is not paginated"
         },
         "data_description": {
-          "notify_script": "If left blank, will default to script.keymaster_[lock_name]_manual_notify"
+          "notify_script": "If left blank, will default to script.keymaster_[lock_name]_manual_notify",
+          "akuvox_non_paginated_user_list": "Assume the first user list contains every user. Turn off for paginated Akuvox devices. This has no effect on other providers."
         },
         "description": "Select the lock to setup and code slots to create. There may or may not be alarm level and alarm type entities.",
         "title": "keymaster"
@@ -43,10 +45,12 @@
           "parent": "keymaster Parent Lock (optional)",
           "notify_script": "Notification Script",
           "hide_pins": "Hide PINs in UI",
-          "skip_pin_reads": "Skip PIN reads"
+          "skip_pin_reads": "Skip PIN reads",
+          "akuvox_non_paginated_user_list": "Akuvox user list is not paginated"
         },
         "data_description": {
-          "notify_script": "If left blank, will default to script.keymaster_[lock_name]_manual_notify"
+          "notify_script": "If left blank, will default to script.keymaster_[lock_name]_manual_notify",
+          "akuvox_non_paginated_user_list": "Assume the first user list contains every user. Turn off for paginated Akuvox devices. This has no effect on other providers."
         },
         "description": "Select the lock to setup and code slots to create. There may or may not be alarm level and alarm type entities.",
         "title": "keymaster"

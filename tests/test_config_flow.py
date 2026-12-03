@@ -16,6 +16,7 @@ from custom_components.keymaster.config_flow_schema import (
 from custom_components.keymaster.const import (
     CONF_ADVANCED_DATE_RANGE,
     CONF_ADVANCED_DAY_OF_WEEK,
+    CONF_AKUVOX_NON_PAGINATED_USER_LIST,
     CONF_ALARM_LEVEL_OR_USER_CODE_ENTITY_ID,
     CONF_ALARM_TYPE_OR_ACCESS_CONTROL_ENTITY_ID,
     CONF_DOOR_SENSOR_ENTITY_ID,
@@ -84,6 +85,7 @@ async def test_no_locks_abort(hass):
                 CONF_START: 1,
                 CONF_HIDE_PINS: False,
                 CONF_SKIP_PIN_READS: False,
+                CONF_AKUVOX_NON_PAGINATED_USER_LIST: True,
                 CONF_PARENT: None,
                 CONF_NOTIFY_SCRIPT_NAME: "script.keymaster_frontdoor_manual_notify",
             },
@@ -147,6 +149,7 @@ async def test_get_schema_preserves_field_order_and_markers(hass, mock_get_entit
         CONF_ADVANCED_DAY_OF_WEEK,
         CONF_HIDE_PINS,
         CONF_SKIP_PIN_READS,
+        CONF_AKUVOX_NON_PAGINATED_USER_LIST,
     ]
     assert [type(field) for field in fields] == [
         vol.Required,
@@ -158,6 +161,7 @@ async def test_get_schema_preserves_field_order_and_markers(hass, mock_get_entit
         vol.Optional,
         vol.Optional,
         vol.Optional,
+        vol.Required,
         vol.Required,
         vol.Required,
         vol.Required,
@@ -300,6 +304,7 @@ async def test_get_entities_filters_excludes_and_sorts(hass):
                 CONF_START: 1,
                 CONF_HIDE_PINS: False,
                 CONF_SKIP_PIN_READS: False,
+                CONF_AKUVOX_NON_PAGINATED_USER_LIST: True,
                 CONF_PARENT: None,
                 CONF_NOTIFY_SCRIPT_NAME: None,
             },
@@ -362,6 +367,7 @@ async def test_form_no_script(test_user_input, title, final_config_flow_data, ha
                 CONF_START: 1,
                 CONF_HIDE_PINS: False,
                 CONF_SKIP_PIN_READS: False,
+                CONF_AKUVOX_NON_PAGINATED_USER_LIST: False,
                 CONF_NOTIFY_SCRIPT_NAME: "keymaster_frontdoor_manual_notify",
                 CONF_PARENT: None,
                 CONF_PARENT_ENTRY_ID: None,
@@ -391,7 +397,7 @@ async def test_reconfiguration_form(test_user_input, title, final_config_flow_da
         entry = MockConfigEntry(
             domain=DOMAIN,
             title="frontdoor",
-            data=CONFIG_DATA,
+            data={**CONFIG_DATA, CONF_AKUVOX_NON_PAGINATED_USER_LIST: False},
             version=3,
         )
         entry.add_to_hass(hass)
@@ -407,6 +413,12 @@ async def test_reconfiguration_form(test_user_input, title, final_config_flow_da
         )
         assert reconfigure_result["type"] is FlowResultType.FORM
         assert reconfigure_result["step_id"] == "reconfigure"
+        marker = next(
+            key
+            for key in reconfigure_result["data_schema"].schema
+            if key == CONF_AKUVOX_NON_PAGINATED_USER_LIST
+        )
+        assert marker.default() is False
 
         result = await hass.config_entries.flow.async_configure(
             reconfigure_result["flow_id"],
@@ -420,6 +432,17 @@ async def test_reconfiguration_form(test_user_input, title, final_config_flow_da
         _LOGGER.debug("Entries: %s", len(hass.config_entries.async_entries(DOMAIN)))
         entry = hass.config_entries.async_entries(DOMAIN)[0]
         assert entry.data.copy() == final_config_flow_data
+        reconfigure_result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            reconfigure_result["flow_id"],
+            {**test_user_input, CONF_AKUVOX_NON_PAGINATED_USER_LIST: True},
+        )
+        assert result["reason"] == "reconfigure_successful"
+        assert entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] is True
+        await hass.async_block_till_done()
 
 
 @pytest.mark.usefixtures("mock_get_entities")
@@ -465,6 +488,8 @@ async def test_reconfiguration_form_missing_script_prefix(hass):
         for key in reconfigure_result["data_schema"].schema:
             if key == CONF_NOTIFY_SCRIPT_NAME:
                 assert key.default() == "script.keymaster_frontdoor_manual_notify"
+            if key == CONF_AKUVOX_NON_PAGINATED_USER_LIST:
+                assert key.default() is True
 
         test_user_input = {
             CONF_ADVANCED_DAY_OF_WEEK: False,
@@ -516,7 +541,7 @@ async def test_options_flow(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="frontdoor",
-        data=CONFIG_DATA,
+        data={**CONFIG_DATA, CONF_AKUVOX_NON_PAGINATED_USER_LIST: False},
         version=3,
     )
     entry.add_to_hass(hass)
@@ -544,6 +569,7 @@ async def test_options_flow(hass):
         "redact_slot_names": False,
         "redact_pin_codes": False,
     }
+    assert entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] is False
 
 
 async def test_options_flow_reload_and_precedence(hass):

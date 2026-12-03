@@ -21,7 +21,12 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, cast
 
-from custom_components.keymaster.const import CONF_SLOTS, CONF_START
+from custom_components.keymaster.const import (
+    CONF_AKUVOX_NON_PAGINATED_USER_LIST,
+    CONF_SLOTS,
+    CONF_START,
+    DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST,
+)
 from custom_components.keymaster.exceptions import UsercodeReadError
 from homeassistant.core import Event
 from homeassistant.exceptions import HomeAssistantError
@@ -375,19 +380,17 @@ class AkuvoxLockProvider(BaseLockProvider):
     async def _async_list_users(self) -> tuple[list[dict[str, Any]], bool] | None:
         """Return ``(users, complete)`` from ``local_akuvox.list_users``.
 
-        The parameterless call only returns the first page on devices that
-        paginate, so when it returns users the explicit pages are walked and
-        merged until an empty page proves the end of the list.  Some models
-        ignore ``page`` and always return every user; a list shorter than one
-        page that is repeated unchanged is complete, while a repeated full page
-        could be truncated and is not.  ``complete`` is True only when the full
-        list was observed.  Returns ``None`` when the initial call fails or
-        returns an invalid response.
+        In non-paginated mode the validated parameterless response is assumed
+        complete. Otherwise, walk explicit pages until an empty page proves the
+        end. A repeated short baseline is accepted, but a repeated full page
+        could be truncated. Return ``None`` on an invalid or failed initial read.
         """
         users = await self._async_list_users_page(None)
         if users is None:
             return None
-        if not users:
+        if not users or self.keymaster_config_entry.data.get(
+            CONF_AKUVOX_NON_PAGINATED_USER_LIST, DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST
+        ):
             return users, True
 
         merged = list(users)

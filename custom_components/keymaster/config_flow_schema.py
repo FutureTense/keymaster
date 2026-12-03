@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant
 from .const import (
     CONF_ADVANCED_DATE_RANGE,
     CONF_ADVANCED_DAY_OF_WEEK,
+    CONF_AKUVOX_NON_PAGINATED_USER_LIST,
     CONF_ALARM_LEVEL_OR_USER_CODE_ENTITY_ID,
     CONF_ALARM_TYPE_OR_ACCESS_CONTROL_ENTITY_ID,
     CONF_DOOR_SENSOR_ENTITY_ID,
@@ -32,6 +33,7 @@ from .const import (
     COORDINATOR,
     DEFAULT_ADVANCED_DATE_RANGE,
     DEFAULT_ADVANCED_DAY_OF_WEEK,
+    DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST,
     DEFAULT_CODE_SLOTS,
     DEFAULT_HIDE_PINS,
     DEFAULT_SKIP_PIN_READS,
@@ -224,6 +226,12 @@ def _advanced_schema_fields(get_default: DefaultGetter) -> SchemaFields:
         vol.Required(CONF_HIDE_PINS, default=get_default(CONF_HIDE_PINS, DEFAULT_HIDE_PINS)): bool,
         vol.Required(
             CONF_SKIP_PIN_READS, default=get_default(CONF_SKIP_PIN_READS, DEFAULT_SKIP_PIN_READS)
+        ): bool,
+        vol.Required(
+            CONF_AKUVOX_NON_PAGINATED_USER_LIST,
+            default=get_default(
+                CONF_AKUVOX_NON_PAGINATED_USER_LIST, DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST
+            ),
         ): bool,
     }
 
