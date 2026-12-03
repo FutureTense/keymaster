@@ -83,5 +83,7 @@ When adding or modifying custom Lovelace cards or entity rows:
    - Verify all relevant UI states (e.g., default/toggled, admin vs. non-admin,
      unavailable/disabled) and capture screenshots to visually inspect alignment
      and styling before opening a PR.
+   - Include screenshots in the PR description (or provide the saved screenshot
+     file paths so the author can drag-and-drop them into the PR).
    - Keep `dev_config/` and any local `docker-compose.dev.yml` out of git
      (e.g., via `.git/info/exclude`).
