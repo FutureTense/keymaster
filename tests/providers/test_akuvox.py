@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from custom_components.keymaster.const import CONF_AKUVOX_NON_PAGINATED_USER_LIST
 from custom_components.keymaster.exceptions import UsercodeReadError
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.akuvox import (
@@ -55,7 +56,7 @@ def mock_config_entry():
     """Create a mock keymaster config entry."""
     entry = MagicMock()
     entry.entry_id = "keymaster_test_entry"
-    entry.data = {"start_from": 1, "slots": 6}
+    entry.data = {"start_from": 1, "slots": 6, CONF_AKUVOX_NON_PAGINATED_USER_LIST: False}
     return entry
 
 
@@ -744,6 +745,43 @@ class TestAsyncGetUsercodes:
 class TestAkuvoxVacancyReporting:
     """Tests for confirmed vacancy reporting on virtual slots."""
 
+    @pytest.mark.parametrize("setting", [None, True], ids=["existing-entry", "explicit"])
+    async def test_full_list_allows_vacancy_add_and_modify(self, provider, setting):
+        """A validated 18-user full list is complete without any page requests."""
+        if setting is None:
+            del provider.keymaster_config_entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST]
+        else:
+            provider.keymaster_config_entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] = setting
+        provider.keymaster_config_entry.data.update({"start_from": 40, "slots": 5})
+        users = [_make_user(str(i), f"Cloud {i}", "", source_type="2") for i in range(16)]
+        users.extend(
+            [
+                _make_user("20", "[KM:40] Existing", "1234"),
+                _make_user("21", "[KM:41] Other", "5678"),
+            ]
+        )
+        listing = {"lock.akuvox_relay_a": {"users": users}}
+
+        async def _call(domain, service, **kwargs):
+            return listing if service == "list_users" else None
+
+        provider.hass.services.async_call.side_effect = _call
+        assert await provider._async_list_users() == (users, True)
+        result = await provider.async_get_usercodes()
+        assert _vacant(result) == [42, 43, 44]
+        assert [slot.slot_num for slot in _occupied(result)] == [40, 41]
+        assert await provider.async_set_usercode(43, "9999", "New")
+        assert await provider.async_set_usercode(40, "4321")
+        writes = _write_calls(provider)
+        assert [c.args[1] for c in writes] == ["add_user", "modify_user"]
+        assert writes[0].kwargs["service_data"]["name"] == "[KM:43] New"
+        assert writes[1].kwargs["service_data"]["id"] == "20"
+        reads = [
+            c for c in provider.hass.services.async_call.call_args_list if c.args[1] == "list_users"
+        ]
+        assert len(reads) == 4
+        assert all("service_data" not in c.kwargs for c in reads)
+
     async def test_partially_occupied_range(self, provider):
         """Test unoccupied managed slots are reported vacant."""
         provider.hass.services.async_call.side_effect = _device(
@@ -864,6 +902,8 @@ class TestAkuvoxVacancyReporting:
             await provider.async_get_usercodes()
 
         assert [r.slot_num for r in err.value.observed] == [3]
+        assert await provider.async_set_usercode(4, "9999") is False
+        assert _write_calls(provider) == []
 
     async def test_page_limit_reports_no_vacancy(self, provider):
         """Test the page walk limit keeps unreported slots unconfirmed."""
@@ -895,8 +935,10 @@ class TestAkuvoxVacancyReporting:
             {"lock.akuvox_relay_a": {"users": [None]}},
         ],
     )
-    async def test_failed_read_is_not_empty(self, provider, bad_response):
+    @pytest.mark.parametrize("non_paginated", [True, False])
+    async def test_failed_read_is_not_empty(self, provider, bad_response, non_paginated):
         """Test failed reads report nothing and block set, clear and get."""
+        provider.keymaster_config_entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] = non_paginated
         if isinstance(bad_response, Exception):
             provider.hass.services.async_call.side_effect = bad_response
         else:

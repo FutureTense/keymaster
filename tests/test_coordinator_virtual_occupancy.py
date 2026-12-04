@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.keymaster.const import CONF_AKUVOX_NON_PAGINATED_USER_LIST
 from custom_components.keymaster.coordinator import KeymasterCoordinator
 from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
 from custom_components.keymaster.providers.akuvox import AkuvoxLockProvider
@@ -113,6 +114,8 @@ def _provider(fake: Any) -> Any:
     provider_hass.services.async_call = AsyncMock(side_effect=fake.call)
     entry = MagicMock()
     entry.data = {"start_from": 1, "slots": 2}
+    if isinstance(fake, _FakeAkuvox):
+        entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] = False
     entry.options = {}
     return fake.provider_cls(
         hass=provider_hass,

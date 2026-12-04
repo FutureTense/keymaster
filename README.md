@@ -79,6 +79,14 @@ devices:
 Without this setting, Keymaster will not be able to retrieve or set user codes
 on the lock.
 
+## Local Akuvox User Lists
+
+The **Akuvox user list is not paginated** setting defaults to on, including
+for existing configurations. It assumes the first response contains every user;
+Keymaster does not verify that assumption. Turn it off when the device returns
+users in pages. This setting has no effect on other providers. Failed or invalid
+reads still fail closed rather than treating slots as vacant.
+
 ## Development
 
 See the [fan-out guard architecture](docs/keymaster-fanout-architecture.md) for

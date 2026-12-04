@@ -86,6 +86,7 @@ CONF_ALARM_LEVEL = "alarm_level"
 CONF_ALARM_LEVEL_OR_USER_CODE_ENTITY_ID = "alarm_level_or_user_code_entity_id"
 CONF_ALARM_TYPE = "alarm_type"
 CONF_ALARM_TYPE_OR_ACCESS_CONTROL_ENTITY_ID = "alarm_type_or_access_control_entity_id"
+CONF_AKUVOX_NON_PAGINATED_USER_LIST = "akuvox_non_paginated_user_list"
 CONF_CHILD_LOCKS = "child_locks"
 CONF_CHILD_LOCKS_FILE = "child_locks_file"
 CONF_ENTITY_ID = "entity_id"
@@ -104,6 +105,7 @@ CONF_NOTIFY_SCRIPT_NAME = "notify_script"
 
 # Defaults
 DEFAULT_CODE_SLOTS = 10
+DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST = True
 DEFAULT_START = 1
 DEFAULT_HIDE_PINS = False
 DEFAULT_SKIP_PIN_READS = False
