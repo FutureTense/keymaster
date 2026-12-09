@@ -481,13 +481,16 @@ class ZHALockProvider(BaseLockProvider):
     async def async_refresh_usercode(self, slot_num: int) -> CodeSlot | None:
         """Bypass integration cache and query the device directly."""
         if not self._connected:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED, slot=slot_num)
             return None
         if self.keymaster_config_entry.data.get(CONF_SKIP_PIN_READS, False) or (
             self._is_pin_read_in_cooldown()
         ):
+            self._record_cached_read()
             return self._usercodes_cache.get(slot_num)
         cluster = self._get_door_lock_cluster()
         if not cluster:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED, slot=slot_num)
             return None
 
         res = None
@@ -496,6 +499,12 @@ class ZHALockProvider(BaseLockProvider):
                 res = await cluster.get_pin_code(slot_num)
             self._record_pin_read_success()
         except TimeoutError:
+            self._record_failure(
+                Operation.READ,
+                Reason.VERIFICATION_FAILED,
+                slot=slot_num,
+                exception_type=TimeoutError,
+            )
             _LOGGER.warning(
                 "Lock %s: timed out reading slot %s; using cache",
                 self.lock_entity_id,
@@ -504,6 +513,9 @@ class ZHALockProvider(BaseLockProvider):
             self._record_pin_read_timeout()
             return self._usercodes_cache.get(slot_num)
         except Exception as e:  # noqa: BLE001
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+            )
             _LOGGER.warning(
                 "Lock %s: could not read slot %s (%s); using cache",
                 self.lock_entity_id,
@@ -515,6 +527,7 @@ class ZHALockProvider(BaseLockProvider):
         # A ZCL DefaultResponse (e.g. UNSUP_CLUSTER_COMMAND) has a 'status'
         # field but no 'user_status'. Treat as failed read -> use cache.
         if hasattr(res, "status") and not hasattr(res, "user_status"):
+            self._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot_num)
             _LOGGER.debug(
                 "Lock %s slot %s get_pin_code returned error response %s; using cache",
                 self.lock_entity_id,
@@ -523,6 +536,8 @@ class ZHALockProvider(BaseLockProvider):
             )
             return self._usercodes_cache.get(slot_num)
 
+        if res is None:
+            self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
         user_status, pin_code = self._parse_pin_response(res)
         if user_status == DoorLock.UserStatus.Enabled:
             # ZHA locks typically don't return PIN bytes on read (write-only

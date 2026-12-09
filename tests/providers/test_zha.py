@@ -197,6 +197,39 @@ async def test_failed_response_records_read_failure(provider, mock_hass, respons
     ]
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason", "exception_class"),
+    [
+        (TimeoutError("SECRET"), Reason.VERIFICATION_FAILED, "TimeoutError"),
+        (ValueError("SECRET"), Reason.SERVICE_FAILED, "ValueError"),
+        (MagicMock(spec=["status"]), Reason.SERVICE_FAILED, None),
+        (None, Reason.MALFORMED_RESPONSE, None),
+    ],
+)
+async def test_forced_read_failure_records_slot(
+    provider, mock_hass, failure, reason, exception_class
+):
+    """Forced reads retain the slot and controlled failure, not raw data."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    if isinstance(failure, BaseException):
+        cluster.get_pin_code.side_effect = failure
+    else:
+        cluster.get_pin_code.return_value = failure
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=cluster),
+        FailureAttempt(history, Operation.READ, 2) as attempt,
+    ):
+        await provider.async_refresh_usercode(2)
+    assert attempt.recorded
+    assert (history.records[0].slot, history.records[0].reason) == (2, reason)
+    assert history.records[0].exception_class == exception_class
+    assert "SECRET" not in repr(history.records)
+
+
 def setup_successful_connect(provider, identifiers=None):
     """Set up registry mocks for a successful connection."""
     if identifiers is None:

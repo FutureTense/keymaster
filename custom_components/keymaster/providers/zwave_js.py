@@ -888,10 +888,12 @@ class ZWaveJSLockProvider(BaseLockProvider):
         """Get a specific user code directly from the node (forces refresh)."""
         node = self._get_node()
         if not node:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.warning("[ZWaveJSProvider] No node available for refresh_usercode")
             return None
 
         if not self._is_node_alive():
+            self._record_failure(Operation.READ, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.warning(
                 "[ZWaveJSProvider] Node %s is not alive, skipping refresh_usercode for slot %s",
                 node.node_id,
@@ -906,6 +908,9 @@ class ZWaveJSLockProvider(BaseLockProvider):
                     return CodeSlot(slot_num=slot_num, code=None, in_use=False)
                 credentials = await node.access_control.get_credentials(slot_num)
             except BaseZwaveJSServerError as e:
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                )
                 _LOGGER.error(
                     "[ZWaveJSProvider] Failed to refresh credential for slot %s: %s: %s",
                     slot_num,
@@ -923,6 +928,9 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 in_use=bool(zw_slot[ZWAVEJS_ATTR_IN_USE]),
             )
         except BaseZwaveJSServerError as e:
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+            )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to get usercode from node for slot %s: %s: %s",
                 slot_num,

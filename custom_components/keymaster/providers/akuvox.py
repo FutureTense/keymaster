@@ -596,7 +596,7 @@ class AkuvoxLockProvider(BaseLockProvider):
             )
 
         if not complete:
-            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ)
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ, fallback=True)
             raise UsercodeReadError("Akuvox user list is incomplete", observed=result)
 
         reported = {code_slot.slot_num for code_slot in result}

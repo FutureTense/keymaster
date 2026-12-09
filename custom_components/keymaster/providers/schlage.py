@@ -587,7 +587,7 @@ class SchlageLockProvider(BaseLockProvider):
         )
 
         if not snapshot_current:
-            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ)
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ, fallback=True)
             raise UsercodeReadError(
                 "Schlage codes changed while tagging untagged codes", observed=result
             )

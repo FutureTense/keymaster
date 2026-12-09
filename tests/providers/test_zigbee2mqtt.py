@@ -12,7 +12,13 @@ import pytest
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import LockDisconnected, LockOperationFailed
-from custom_components.keymaster.failure_history import Reason, get_history, start_history
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.zigbee2mqtt import (
     Zigbee2MQTTLockProvider,
@@ -107,6 +113,38 @@ async def test_failure_history_for_failed_slot_query(provider, mock_hass):
     assert history.records[0].reason == Reason.SERVICE_FAILED
     assert history.records[0].slot == 2
     assert "SECRET_PIN" not in repr(history.records)
+
+
+async def test_mqtt_publish_disconnect_preserves_cause_class(provider, mock_hass):
+    """A child-task publish error is classified without retaining its secret message."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 1
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch(
+            "homeassistant.components.mqtt.async_publish",
+            AsyncMock(side_effect=OSError("SECRET")),
+        ),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        assert await provider.async_get_usercodes() == []
+    assert attempt.recorded
+    assert [(r.slot, r.reason, r.exception_class) for r in history.records] == [
+        (1, Reason.DISCONNECTED, "OSError")
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_unrelated_disconnect_without_cause(provider, mock_hass):
+    """A disconnected query without a chained cause keeps its own class."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._handle_usercode_query_result(1, LockDisconnected("SECRET"))
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.DISCONNECTED
+    assert history.records[0].exception_class == "LockDisconnected"
 
 
 def setup_successful_connect(

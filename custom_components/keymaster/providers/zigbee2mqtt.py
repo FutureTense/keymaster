@@ -384,6 +384,15 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         match res:
             case CodeSlot():
                 self._usercodes_cache[slot_num] = res
+            case LockDisconnected():
+                cause = res.__cause__
+                self._record_failure(
+                    Operation.READ,
+                    Reason.DISCONNECTED,
+                    slot=slot_num,
+                    exception_type=type(cause) if cause is not None else type(res),
+                )
+                _LOGGER.warning("[Zigbee2MQTTProvider] Error querying slot %s: %s", slot_num, res)
             case HomeAssistantError():
                 self._record_failure(
                     Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(res)

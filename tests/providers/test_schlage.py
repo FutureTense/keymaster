@@ -124,6 +124,62 @@ async def test_failure_history_malformed_read_has_no_duplicate(schlage_provider,
     assert "SECRET" not in repr(history.records)
 
 
+async def test_failed_tagging_records_one_specific_failure_per_attempt(schlage_provider, mock_hass):
+    """Tagging failures coalesce without an additional incomplete-read record."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    with (
+        patch.object(
+            schlage_provider,
+            "_async_get_codes",
+            AsyncMock(return_value={"id": {"name": "SECRET_NAME", "code": "1234"}}),
+        ),
+        patch.object(
+            schlage_provider,
+            "_async_delete_code",
+            AsyncMock(side_effect=HomeAssistantError("SECRET")),
+        ),
+    ):
+        for _ in range(2):
+            with FailureAttempt(history, Operation.READ), pytest.raises(UsercodeReadError):
+                await schlage_provider.async_get_usercodes()
+    assert len(history.records) == 1
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].count == 2
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_failed_tagging_preserves_distinct_rollback_failure(schlage_provider, mock_hass):
+    """A failed rollback remains separate without a redundant read summary."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    with (
+        patch.object(
+            schlage_provider,
+            "_async_get_codes",
+            AsyncMock(return_value={"id": {"name": "SECRET_NAME", "code": "1234"}}),
+        ),
+        patch.object(schlage_provider, "_async_delete_code", AsyncMock()),
+        patch.object(
+            schlage_provider,
+            "_async_add_code",
+            AsyncMock(side_effect=[HomeAssistantError("SECRET"), HomeAssistantError("SECRET")]),
+        ),
+        FailureAttempt(history, Operation.READ),
+        pytest.raises(UsercodeReadError),
+    ):
+        await schlage_provider.async_get_usercodes()
+    assert [record.reason for record in history.records] == [
+        Reason.SERVICE_FAILED,
+        Reason.ROLLBACK_FAILED,
+    ]
+    assert history.records[1].phase == Phase.ROLLBACK
+
+
 async def _read_failure(provider: SchlageLockProvider) -> list[CodeSlot]:
     """Assert a code read fails and return the slots it did observe."""
     with pytest.raises(UsercodeReadError) as err:

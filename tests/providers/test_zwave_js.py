@@ -185,6 +185,31 @@ async def test_failure_history_for_disconnected_write(zwave_provider, mock_hass)
     assert "SECRET_PIN" not in repr(history.records)
 
 
+@pytest.mark.parametrize("credential_mode", [False, True])
+async def test_forced_read_failure_records_slot(
+    zwave_provider, mock_hass, mock_zwave_node, credential_mode
+):
+    """Forced reads retain the slot and exception class without its message."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    zwave_provider._node = mock_zwave_node
+    mock_zwave_node.status = NodeStatus.ALIVE
+    zwave_provider._uses_credential_cc = credential_mode
+    mock_zwave_node.access_control.get_user = AsyncMock(
+        side_effect=BaseZwaveJSServerError("SECRET")
+    )
+    with patch(
+        "custom_components.keymaster.providers.zwave_js.get_usercode_from_node",
+        AsyncMock(side_effect=BaseZwaveJSServerError("SECRET")),
+    ):
+        assert await zwave_provider.async_refresh_usercode(2) is None
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert (history.records[0].slot, history.records[0].reason) == (2, Reason.SERVICE_FAILED)
+    assert history.records[0].exception_class == "BaseZwaveJSServerError"
+    assert "SECRET" not in repr(history.records)
+
+
 class TestZWaveJSLockProviderProperties:
     """Test ZWaveJSLockProvider properties."""
 

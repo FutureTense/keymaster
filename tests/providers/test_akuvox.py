@@ -8,7 +8,13 @@ import pytest
 
 from custom_components.keymaster.const import CONF_AKUVOX_NON_PAGINATED_USER_LIST
 from custom_components.keymaster.exceptions import UsercodeReadError
-from custom_components.keymaster.failure_history import Reason, get_history, start_history
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.akuvox import (
     AKUVOX_DOMAIN,
@@ -87,6 +93,28 @@ async def test_failure_history_for_incomplete_pagination(provider, mock_hass):
     history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
     assert history is not None
     assert history.records[-1].reason == Reason.INCOMPLETE_READ
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_failed_page_records_one_specific_failure_per_attempt(provider, mock_hass):
+    """A later page error coalesces instead of adding an incomplete-read duplicate."""
+    mock_hass.data = {}
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    user = _make_user("1", "[KM:1] SECRET_NAME", "SECRET_PIN")
+    mock_hass.services.async_call.side_effect = [
+        {"users": [user]},
+        HomeAssistantError("SECRET"),
+        {"users": [user]},
+        HomeAssistantError("SECRET"),
+    ]
+    for _ in range(2):
+        with FailureAttempt(history, Operation.READ), pytest.raises(UsercodeReadError):
+            await provider.async_get_usercodes()
+    assert len(history.records) == 1
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].count == 2
     assert "SECRET" not in repr(history.records)
 
 

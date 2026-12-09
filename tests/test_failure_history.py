@@ -20,6 +20,7 @@ from custom_components.keymaster.failure_history import (
     start_history,
 )
 from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
+from custom_components.keymaster.providers._base import CodeSlot
 from homeassistant.core import HomeAssistant
 from homeassistant.util.dt import utcnow
 
@@ -231,6 +232,90 @@ async def test_coordinator_records_generic_clear_and_read_failures(
         Reason.INCOMPLETE_READ,
     ]
     assert "SECRET" not in repr(history.records)
+
+
+async def test_forced_slot_read_failure_coalesces_until_real_recovery(
+    hass: HomeAssistant, mock_provider
+) -> None:
+    """A successful bulk read cannot hide failures from subsequent forced reads."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+    mock_provider.async_get_usercodes = AsyncMock(return_value=[CodeSlot(1, None, True)])
+
+    async def failed_refresh(slot: int) -> None:
+        mock_provider._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot)
+
+    mock_provider.async_refresh_usercode = AsyncMock(side_effect=failed_refresh)
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_slot", AsyncMock()),
+        patch.object(coordinator, "_sync_pin", AsyncMock()),
+    ):
+        await coordinator._update_lock_data(entry_id)
+        await coordinator._update_lock_data(entry_id)
+        assert len(history.records) == 1
+        assert (history.records[0].slot, history.records[0].count) == (1, 2)
+        mock_provider.async_refresh_usercode = AsyncMock(return_value=CodeSlot(1, "1234", True))
+        await coordinator._update_lock_data(entry_id)
+        mock_provider.async_refresh_usercode = AsyncMock(side_effect=failed_refresh)
+        await coordinator._update_lock_data(entry_id)
+    assert len(history.records) == 2
+    assert history.records[1].reason == Reason.SERVICE_FAILED
+
+
+async def test_forced_slot_read_from_old_lifetime_does_not_pollute_reload(
+    hass: HomeAssistant, mock_provider
+) -> None:
+    """A forced read keeps its original history identity across reload."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+    mock_provider.async_get_usercodes = AsyncMock(return_value=[CodeSlot(1, None, True)])
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def failed_refresh(slot: int) -> None:
+        started.set()
+        await resume.wait()
+        mock_provider._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot)
+
+    mock_provider.async_refresh_usercode = AsyncMock(side_effect=failed_refresh)
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_slot", AsyncMock()),
+        patch.object(coordinator, "_sync_pin", AsyncMock()),
+    ):
+        task = asyncio.create_task(coordinator._update_lock_data(entry_id))
+        await started.wait()
+        start_history(hass, entry_id)
+        resume.set()
+        await task
+    history = get_history(hass, entry_id)
+    assert history is not None
+    assert not history.records
 
 
 @pytest.mark.parametrize("initially_loaded", [True, False])
