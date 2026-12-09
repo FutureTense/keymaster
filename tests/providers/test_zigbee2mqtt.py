@@ -147,6 +147,21 @@ async def test_unrelated_disconnect_without_cause(provider, mock_hass):
     assert history.records[0].exception_class == "LockDisconnected"
 
 
+async def test_cached_slot_refresh_does_not_close_failure_run(provider, mock_hass):
+    """A forced-refresh fallback reads cache only and cannot establish recovery."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=2)
+    provider._usercodes_cache[2] = CodeSlot(2, None, True)
+    with FailureAttempt(history, Operation.READ, 2) as attempt:
+        assert await provider.async_refresh_usercode(2) == CodeSlot(2, None, True)
+    assert attempt.cached_only
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=2)
+    assert len(history.records) == 1
+    assert history.records[0].count == 2
+
+
 def setup_successful_connect(
     provider,
     mock_hass,

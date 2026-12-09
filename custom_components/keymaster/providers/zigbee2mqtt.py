@@ -418,6 +418,11 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         """Get a specific user code from the lock cache."""
         return self._usercodes_cache.get(slot_num)
 
+    async def async_refresh_usercode(self, slot_num: int) -> CodeSlot | None:
+        """Return the cached code without marking a device read as recovered."""
+        self._record_cached_read()
+        return await self.async_get_usercode(slot_num)
+
     async def async_set_usercode(self, slot_num: int, code: str, name: str | None = None) -> bool:
         """Set user code on a slot."""
         set_topic = self.set_topic

@@ -136,6 +136,49 @@ async def test_missing_related_entry_is_anonymized(hass: HomeAssistant) -> None:
     assert "missing-parent" not in json.dumps(result)
 
 
+@pytest.mark.parametrize(
+    ("lock_state", "door_state", "expected_lock", "expected_door"),
+    [
+        ("jammed", "unavailable", "jammed", "unavailable"),
+        ("SECRET_STATE", "SECRET_STATE", None, None),
+    ],
+)
+async def test_diagnostics_reports_current_cached_entity_states(
+    hass: HomeAssistant,
+    lock_state: str,
+    door_state: str,
+    expected_lock: str | None,
+    expected_door: str | None,
+) -> None:
+    """Current cached states override stale stable states without exposing entity data."""
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    lock = KeymasterLock(
+        lock_name="SECRET_NAME",
+        lock_entity_id="lock.test_lock",
+        door_sensor_entity_id="binary_sensor.test_door",
+        keymaster_config_entry_id=entry.entry_id,
+        lock_state="locked",
+        door_state="closed",
+    )
+    hass.data.setdefault(DOMAIN, {})[COORDINATOR] = SimpleNamespace(
+        kmlocks={entry.entry_id: lock},
+        last_exception=None,
+        last_update_success=True,
+        _consecutive_failures={},
+        _next_retry_time={},
+    )
+    hass.states.async_set(lock.lock_entity_id, lock_state, {"friendly_name": "SECRET_NAME"})
+    assert lock.door_sensor_entity_id is not None
+    hass.states.async_set(lock.door_sensor_entity_id, door_state, {"token": "SECRET_TOKEN"})
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["lock"]["lock_state"] == expected_lock
+    assert result["lock"]["door_state"] == expected_door
+    assert "SECRET" not in json.dumps(result)
+    assert lock.lock_state == "locked"
+    assert lock.door_state == "closed"
+
+
 async def test_http_download_redacts_nonpersistent_repair_name(
     hass: HomeAssistant, hass_client
 ) -> None:

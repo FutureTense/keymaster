@@ -40,6 +40,14 @@ _LOCK_STATES = frozenset(
 _DOOR_STATES = frozenset({"open", "closed", "on", "off", "unknown", "unavailable"})
 
 
+def _cached_state(
+    hass: HomeAssistant, entity_id: str | None, allowed: frozenset[str]
+) -> str | None:
+    """Return only an allowlisted state from Home Assistant's state machine."""
+    state = hass.states.get(entity_id) if entity_id else None
+    return state.state if state is not None and state.state in allowed else None
+
+
 def _topology(hass: HomeAssistant, selected: ConfigEntry) -> dict[str, Any]:
     """Build only the selected entry's connected component, with local labels."""
     entries = {entry.entry_id: entry for entry in hass.config_entries.async_entries(DOMAIN)}
@@ -163,8 +171,8 @@ async def async_get_config_entry_diagnostics(
     if lock is not None:
         payload["lock"] = {
             "connected": lock.connected,
-            "lock_state": lock.lock_state if lock.lock_state in _LOCK_STATES else None,
-            "door_state": lock.door_state if lock.door_state in _DOOR_STATES else None,
+            "lock_state": _cached_state(hass, lock.lock_entity_id, _LOCK_STATES),
+            "door_state": _cached_state(hass, lock.door_sensor_entity_id, _DOOR_STATES),
             "provider_capabilities": {
                 "push_updates": provider.supports_push_updates,
                 "connection_status": provider.supports_connection_status,
