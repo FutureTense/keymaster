@@ -173,7 +173,14 @@ async def test_cached_read_does_not_close_failure_run(provider, mock_hass):
 
 @pytest.mark.parametrize(
     ("response", "reason"),
-    [(None, Reason.MALFORMED_RESPONSE), (MagicMock(spec=["status"]), Reason.SERVICE_FAILED)],
+    [
+        (None, Reason.MALFORMED_RESPONSE),
+        (MagicMock(spec=["status"]), Reason.SERVICE_FAILED),
+        ("SECRET", Reason.MALFORMED_RESPONSE),
+        ([1], Reason.MALFORMED_RESPONSE),
+        ([1, None, 1, "SECRET"], Reason.MALFORMED_RESPONSE),
+        (MagicMock(user_status=None, code="SECRET"), Reason.MALFORMED_RESPONSE),
+    ],
 )
 async def test_failed_response_records_read_failure(provider, mock_hass, response, reason):
     """Cache fallbacks after invalid or rejected responses are not successful reads."""
@@ -195,6 +202,7 @@ async def test_failed_response_records_read_failure(provider, mock_hass, respons
         (2, reason),
         (3, reason),
     ]
+    assert "SECRET" not in repr(history.records)
 
 
 @pytest.mark.parametrize(
@@ -204,6 +212,10 @@ async def test_failed_response_records_read_failure(provider, mock_hass, respons
         (ValueError("SECRET"), Reason.SERVICE_FAILED, "ValueError"),
         (MagicMock(spec=["status"]), Reason.SERVICE_FAILED, None),
         (None, Reason.MALFORMED_RESPONSE, None),
+        ("SECRET", Reason.MALFORMED_RESPONSE, None),
+        ([1], Reason.MALFORMED_RESPONSE, None),
+        ([1, None, 1, "SECRET"], Reason.MALFORMED_RESPONSE, None),
+        (MagicMock(user_status=None, code="SECRET"), Reason.MALFORMED_RESPONSE, None),
     ],
 )
 async def test_forced_read_failure_records_slot(
@@ -228,6 +240,31 @@ async def test_forced_read_failure_records_slot(
     assert (history.records[0].slot, history.records[0].reason) == (2, reason)
     assert history.records[0].exception_class == exception_class
     assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        [1, DoorLock.UserStatus.Available, 1, ""],
+        MagicMock(user_status=DoorLock.UserStatus.Enabled, code="1234"),
+    ],
+)
+async def test_valid_read_responses_do_not_record_failure(provider, mock_hass, response):
+    """Supported sequence and structured responses remain successful reads."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.return_value = response
+    with patch.object(provider, "_get_door_lock_cluster", return_value=cluster):
+        with FailureAttempt(history, Operation.READ) as bulk:
+            await provider.async_get_usercodes()
+        with FailureAttempt(history, Operation.READ, 1) as forced:
+            await provider.async_refresh_usercode(1)
+    assert not bulk.recorded
+    assert not forced.recorded
+    assert not history.records
 
 
 def setup_successful_connect(provider, identifiers=None):

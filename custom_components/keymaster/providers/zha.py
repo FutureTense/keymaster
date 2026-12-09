@@ -411,6 +411,8 @@ class ZHALockProvider(BaseLockProvider):
                     result.append(CodeSlot(slot_num=slot_num, code=None, in_use=False))
                 continue
 
+            if not self._is_valid_pin_response(res):
+                self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
             user_status, pin_code = self._parse_pin_response(res)
             if user_status == DoorLock.UserStatus.Enabled:
                 # ZHA locks typically don't return PIN bytes on read (write-only
@@ -536,7 +538,7 @@ class ZHALockProvider(BaseLockProvider):
             )
             return self._usercodes_cache.get(slot_num)
 
-        if res is None:
+        if not self._is_valid_pin_response(res):
             self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
         user_status, pin_code = self._parse_pin_response(res)
         if user_status == DoorLock.UserStatus.Enabled:
@@ -691,6 +693,17 @@ class ZHALockProvider(BaseLockProvider):
             return False
         else:
             return True
+
+    @staticmethod
+    def _is_valid_pin_response(result: Any) -> bool:
+        """Check response shape and status without retaining provider data."""
+        if hasattr(result, "user_status"):
+            status = result.user_status
+        elif isinstance(result, list | tuple) and len(result) >= 4:
+            status = result[1]
+        else:
+            return False
+        return status in tuple(DoorLock.UserStatus)
 
     @staticmethod
     def _parse_pin_response(result: Any) -> tuple[int, str]:
