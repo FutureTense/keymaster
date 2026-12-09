@@ -19,6 +19,7 @@ from custom_components.keymaster.const import (
     COORDINATOR,
     DOMAIN,
 )
+from custom_components.keymaster.failure_history import Operation, Reason
 from homeassistant.components.zha.const import DOMAIN as ZHA_DOMAIN
 from homeassistant.components.zha.helpers import get_zha_gateway_proxy
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -319,11 +320,13 @@ class ZHALockProvider(BaseLockProvider):
     async def async_get_usercodes(self) -> list[CodeSlot]:
         """Get all user codes from ZHA lock."""
         if not self._connected:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED)
             _LOGGER.error("Not connected to lock")
             return []
 
         cluster = self._get_door_lock_cluster()
         if not cluster:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED)
             _LOGGER.error("DoorLock cluster not available")
             return []
 
@@ -333,6 +336,7 @@ class ZHALockProvider(BaseLockProvider):
         if self.keymaster_config_entry.data.get(CONF_SKIP_PIN_READS, False) or (
             self._is_pin_read_in_cooldown()
         ):
+            self._record_cached_read()
             return [
                 self._usercodes_cache.get(
                     slot_num, CodeSlot(slot_num=slot_num, code=None, in_use=False)
@@ -347,6 +351,8 @@ class ZHALockProvider(BaseLockProvider):
                 async with asyncio.timeout(PIN_READ_TIMEOUT_SECONDS):
                     res = await cluster.get_pin_code(slot_num)
                 self._record_pin_read_success()
+                if res is None:
+                    self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
                 _LOGGER.debug(
                     "Lock %s slot %s get_pin_code: %s",
                     self.lock_entity_id,
@@ -354,6 +360,12 @@ class ZHALockProvider(BaseLockProvider):
                     res,
                 )
             except TimeoutError:
+                self._record_failure(
+                    Operation.READ,
+                    Reason.VERIFICATION_FAILED,
+                    slot=slot_num,
+                    exception_type=TimeoutError,
+                )
                 _LOGGER.warning(
                     "Lock %s: timed out reading slot %s; using cache",
                     self.lock_entity_id,
@@ -369,6 +381,9 @@ class ZHALockProvider(BaseLockProvider):
                     )
                     return result
             except Exception as e:  # noqa: BLE001
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                )
                 _LOGGER.warning(
                     "Lock %s: could not read slot %s (%s); using cache",
                     self.lock_entity_id,
@@ -380,6 +395,7 @@ class ZHALockProvider(BaseLockProvider):
             # field but no 'user_status'. The lock does not support get_pin_code;
             # treat this the same as a failed read and fall back to cache.
             if res is not None and hasattr(res, "status") and not hasattr(res, "user_status"):
+                self._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot_num)
                 _LOGGER.debug(
                     "Lock %s slot %s get_pin_code returned error response %s; using cache",
                     self.lock_entity_id,
@@ -527,6 +543,7 @@ class ZHALockProvider(BaseLockProvider):
         """Set user code on ZHA lock."""
         cluster = self._get_door_lock_cluster()
         if not cluster:
+            self._record_failure(Operation.SET, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.error("DoorLock cluster not available")
             return False
 
@@ -553,7 +570,10 @@ class ZHALockProvider(BaseLockProvider):
                 code=code,
                 in_use=True,
             )
-        except Exception:
+        except Exception as err:
+            self._record_failure(
+                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+            )
             _LOGGER.exception(
                 "Error setting user code on lock %s slot %s",
                 self.lock_entity_id,
@@ -579,6 +599,7 @@ class ZHALockProvider(BaseLockProvider):
                 if s_num != slot_num
             )
             if duplicate_elsewhere:
+                self._record_failure(Operation.SET, Reason.VALIDATION_FAILED, slot=slot_num)
                 _LOGGER.warning(
                     "Lock %s slot %s set_pin_code returned status %s "
                     "(Duplicate PIN); code already exists in another slot",
@@ -607,12 +628,14 @@ class ZHALockProvider(BaseLockProvider):
             slot_num,
             status,
         )
+        self._record_failure(Operation.SET, Reason.SERVICE_FAILED, slot=slot_num)
         return False
 
     async def async_clear_usercode(self, slot_num: int) -> bool:
         """Clear user code from ZHA lock."""
         cluster = self._get_door_lock_cluster()
         if not cluster:
+            self._record_failure(Operation.CLEAR, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.error("DoorLock cluster not available")
             return False
 
@@ -628,6 +651,7 @@ class ZHALockProvider(BaseLockProvider):
             if status is None and isinstance(result, list | tuple) and len(result) > 0:
                 status = result[0]
             if status is not None and status != 0:
+                self._record_failure(Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num)
                 _LOGGER.error(
                     "Lock %s slot %s clear_pin_code rejected: status %s",
                     self.lock_entity_id,
@@ -640,7 +664,10 @@ class ZHALockProvider(BaseLockProvider):
                 code=None,
                 in_use=False,
             )
-        except Exception:
+        except Exception as err:
+            self._record_failure(
+                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+            )
             _LOGGER.exception(
                 "Error clearing user code on lock %s slot %s",
                 self.lock_entity_id,

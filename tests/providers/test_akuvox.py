@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.keymaster.const import CONF_AKUVOX_NON_PAGINATED_USER_LIST
 from custom_components.keymaster.exceptions import UsercodeReadError
+from custom_components.keymaster.failure_history import Reason, get_history, start_history
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.akuvox import (
     AKUVOX_DOMAIN,
@@ -70,6 +71,23 @@ def provider(mock_hass, mock_entity_registry, mock_device_registry, mock_config_
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+async def test_failure_history_for_incomplete_pagination(provider, mock_hass):
+    """A failed later page records incomplete read without retaining its payload."""
+    mock_hass.data = {}
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    user = _make_user("1", "[KM:1] SECRET_NAME", "SECRET_PIN")
+    mock_hass.services.async_call.side_effect = [
+        {"users": [user]},
+        HomeAssistantError("SECRET_CREDENTIAL"),
+    ]
+    with pytest.raises(UsercodeReadError):
+        await provider.async_get_usercodes()
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[-1].reason == Reason.INCOMPLETE_READ
+    assert "SECRET" not in repr(history.records)
 
 
 def _make_user(

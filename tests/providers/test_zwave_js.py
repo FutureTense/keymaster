@@ -18,6 +18,7 @@ from zwave_js_server.event import Event
 from zwave_js_server.exceptions import BaseZwaveJSServerError, FailedZWaveCommand
 
 from custom_components.keymaster.const import ATTR_NODE_ID, DOMAIN
+from custom_components.keymaster.failure_history import Reason, get_history, start_history
 from custom_components.keymaster.providers import (
     create_provider,
     get_provider_class_for_lock,
@@ -170,6 +171,18 @@ def zwave_provider(mock_hass, mock_entity_registry, mock_device_registry, mock_c
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+async def test_failure_history_for_disconnected_write(zwave_provider, mock_hass):
+    """An unavailable Z-Wave node is recorded without retaining the PIN."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert not await zwave_provider.async_set_usercode(1, "SECRET_PIN")
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.DISCONNECTED
+    assert history.records[0].slot == 1
+    assert "SECRET_PIN" not in repr(history.records)
 
 
 class TestZWaveJSLockProviderProperties:

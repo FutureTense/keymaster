@@ -56,6 +56,7 @@ from .const import (
     Synced,
 )
 from .exceptions import ProviderNotConfiguredError, UsercodeReadError
+from .failure_history import HISTORY_KEY, FailureAttempt, Operation, Reason, get_history
 from .helpers import (
     Throttle,
     call_hass_service,
@@ -305,6 +306,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         except Exception:
             _LOGGER.exception("Failed to flush pending keymaster save data during shutdown")
         finally:
+            self.hass.data.get(DOMAIN, {}).pop(HISTORY_KEY, None)
             self._deferred_notifications_shutting_down = True
             self.async_cancel_pending_notifications()
             self._cancel_all_pending_keypad_notifications()
@@ -2052,7 +2054,16 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         # Use provider if available
         if kmlock.provider:
             slot_name = code_slots[code_slot_num].name
-            success = await kmlock.provider.async_set_usercode(code_slot_num, pin, name=slot_name)
+            history = get_history(self.hass, kmlock.keymaster_config_entry_id)
+            with FailureAttempt(history, Operation.SET, code_slot_num) as attempt:
+                success = await kmlock.provider.async_set_usercode(
+                    code_slot_num, pin, name=slot_name
+                )
+                if history is not None:
+                    if success:
+                        history.success(Operation.SET, code_slot_num)
+                    elif attempt is not None and not attempt.recorded:
+                        history.fail(Operation.SET, Reason.OPERATION_FAILED, slot=code_slot_num)
             if not success:
                 _LOGGER.error(
                     "[Coordinator] %s: Code Slot %s: Unable to set PIN via provider",
@@ -2134,7 +2145,14 @@ class KeymasterCoordinator(DataUpdateCoordinator):
 
         # Use provider if available
         if kmlock.provider:
-            success = await kmlock.provider.async_clear_usercode(code_slot_num)
+            history = get_history(self.hass, kmlock.keymaster_config_entry_id)
+            with FailureAttempt(history, Operation.CLEAR, code_slot_num) as attempt:
+                success = await kmlock.provider.async_clear_usercode(code_slot_num)
+                if history is not None:
+                    if success:
+                        history.success(Operation.CLEAR, code_slot_num)
+                    elif attempt is not None and not attempt.recorded:
+                        history.fail(Operation.CLEAR, Reason.OPERATION_FAILED, slot=code_slot_num)
             if not success:
                 _LOGGER.error(
                     "[Coordinator] %s: Code Slot %s: Unable to clear PIN via provider",
@@ -2662,10 +2680,17 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             # Backoff period expired, clear it and retry
             del self._next_retry_time[keymaster_config_entry_id]
 
-        await self._connect_and_update_lock(kmlock=kmlock)
+        history = get_history(self.hass, keymaster_config_entry_id)
+        with FailureAttempt(history, Operation.CONNECT):
+            await self._connect_and_update_lock(kmlock=kmlock)
 
         if not kmlock.connected:
             if self.hass.state == CoreState.running:
+                if (
+                    history is not None
+                    and get_history(self.hass, keymaster_config_entry_id) is history
+                ):
+                    history.fail(Operation.CONNECT, Reason.DISCONNECTED)
                 # Track consecutive failures and apply exponential backoff
                 failures = self._consecutive_failures.get(keymaster_config_entry_id, 0) + 1
                 self._consecutive_failures[keymaster_config_entry_id] = failures
@@ -2704,6 +2729,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             _LOGGER.error("[Coordinator] %s: No provider available", kmlock.lock_name)
             return
 
+        if history is not None and get_history(self.hass, keymaster_config_entry_id) is history:
+            history.success(Operation.CONNECT)
+
         # Connection successful — reset backoff counters
         if keymaster_config_entry_id in self._consecutive_failures:
             if self._consecutive_failures[keymaster_config_entry_id] > 0:
@@ -2725,17 +2753,29 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 for slot_num, kmslot in (kmlock.code_slots or {}).items()
             ]
         else:
-            try:
-                usercodes = await kmlock.provider.async_get_usercodes()
-            except UsercodeReadError as err:
-                usercodes = self._invalidate_lock_occupancy(kmlock, err)
-            else:
-                if keymaster_config_entry_id in self._usercode_read_failed_entry_ids:
-                    self._usercode_read_failed_entry_ids.discard(keymaster_config_entry_id)
-                    _LOGGER.info(
-                        "[Coordinator] %s: User code read recovered",
-                        kmlock.lock_name,
-                    )
+            with FailureAttempt(history, Operation.READ) as attempt:
+                try:
+                    usercodes = await kmlock.provider.async_get_usercodes()
+                except UsercodeReadError as err:
+                    if history is not None and attempt is not None and not attempt.recorded:
+                        history.fail(
+                            Operation.READ, Reason.INCOMPLETE_READ, exception_type=type(err)
+                        )
+                    usercodes = self._invalidate_lock_occupancy(kmlock, err)
+                else:
+                    if (
+                        history is not None
+                        and attempt is not None
+                        and not attempt.recorded
+                        and not attempt.cached_only
+                    ):
+                        history.success(Operation.READ)
+                    if keymaster_config_entry_id in self._usercode_read_failed_entry_ids:
+                        self._usercode_read_failed_entry_ids.discard(keymaster_config_entry_id)
+                        _LOGGER.info(
+                            "[Coordinator] %s: User code read recovered",
+                            kmlock.lock_name,
+                        )
         _LOGGER.debug(
             "[update_lock_data] %s: usercodes count: %s",
             kmlock.lock_name,

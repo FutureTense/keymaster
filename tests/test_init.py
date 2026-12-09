@@ -29,6 +29,12 @@ from custom_components.keymaster.const import (
     STRATEGY_PATH,
 )
 from custom_components.keymaster.coordinator import KeymasterCoordinator, KeymasterLockCoordinator
+from custom_components.keymaster.failure_history import (
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.lock import KeymasterLock
 from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
 from homeassistant.components.lovelace.resources import ResourceStorageCollection
@@ -213,6 +219,63 @@ async def test_unload_entry_preserves_pending_all_lock_notification(hass) -> Non
     listener.assert_called_once()
     assert not coordinator._pending_notify_all_entry_ids
     await coordinator.async_shutdown()
+
+
+async def test_unload_clears_only_the_unloaded_entries_history(hass) -> None:
+    """Unloading one lock cannot erase another lock's failure history."""
+    entry = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA, version=3)
+    other = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA, version=3)
+    entry.add_to_hass(hass)
+    other.add_to_hass(hass)
+    start_history(hass, entry.entry_id)
+    start_history(hass, other.entry_id)
+    history = get_history(hass, other.entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.INCOMPLETE_READ)
+    with patch.object(
+        hass.config_entries, "async_forward_entry_unload", new_callable=AsyncMock, return_value=True
+    ):
+        assert await async_unload_entry(hass, entry)
+    assert get_history(hass, entry.entry_id) is None
+    assert get_history(hass, other.entry_id) is history
+    assert len(history.records) == 1
+
+
+@pytest.mark.parametrize("failure_stage", ["device", "flush"])
+async def test_setup_failure_discards_entry_history(hass, failure_stage) -> None:
+    """Setup failures before and after platform forwarding discard only this history."""
+    entry = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA, version=4)
+    entry.add_to_hass(hass)
+    coordinator = MagicMock()
+    coordinator.kmlocks = {}
+    coordinator.add_lock = AsyncMock()
+    device_error = RuntimeError("device") if failure_stage == "device" else None
+    flush_error = RuntimeError("flush") if failure_stage == "flush" else None
+    with (
+        patch("custom_components.keymaster.async_setup_services", new_callable=AsyncMock),
+        patch(
+            "custom_components.keymaster.async_register_strategy_resource", new_callable=AsyncMock
+        ),
+        patch(
+            "custom_components.keymaster._async_get_or_create_coordinator",
+            new_callable=AsyncMock,
+            return_value=coordinator,
+        ),
+        patch("custom_components.keymaster.async_get_or_create_device", side_effect=device_error),
+        patch(
+            "custom_components.keymaster._async_apply_large_lock_repairs", new_callable=AsyncMock
+        ),
+        patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock),
+        patch("custom_components.keymaster.async_generate_lovelace", new_callable=AsyncMock),
+        patch(
+            "custom_components.keymaster._flush_pending_save_after_setup",
+            new_callable=AsyncMock,
+            side_effect=flush_error,
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await async_setup_entry(hass, entry)
+    assert get_history(hass, entry.entry_id) is None
 
 
 async def test_notify_script_name_slugified(hass):
@@ -792,12 +855,20 @@ async def test_async_setup_entry_initial_setup_raises_exception(hass) -> None:
         patch("custom_components.keymaster.KeymasterCoordinator") as mock_coordinator_class,
     ):
         mock_coordinator = mock_coordinator_class.return_value
-        mock_coordinator.initial_setup = AsyncMock(side_effect=ValueError("Failed to connect"))
+
+        async def fail_initial_setup() -> None:
+            history = get_history(hass, entry.entry_id)
+            assert history is not None
+            history.fail(Operation.CONNECT, Reason.DISCONNECTED)
+            raise ValueError("Failed to connect")
+
+        mock_coordinator.initial_setup = AsyncMock(side_effect=fail_initial_setup)
 
         with pytest.raises(ConfigEntryNotReady):
             await async_setup_entry(hass, entry)
 
         assert COORDINATOR not in hass.data[DOMAIN]
+        assert get_history(hass, entry.entry_id) is None
 
 
 async def test_async_setup_entry_setup_success_false(hass) -> None:

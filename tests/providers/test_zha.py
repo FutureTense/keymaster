@@ -11,6 +11,13 @@ import pytest
 from zigpy.zcl.clusters.closures import DoorLock
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START, COORDINATOR, DOMAIN
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.zha import ZHALockProvider
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -129,6 +136,65 @@ def mock_zha_gateway(mock_hass, mock_zha_cluster):
         "cluster": mock_zha_cluster,
         "get_gateway_proxy": mock_zha_helpers.get_zha_gateway_proxy,
     }
+
+
+async def test_failure_history_records_read_timeout(provider, mock_hass):
+    """A read timeout records only a controlled reason and exception class."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.side_effect = TimeoutError("SECRET_PIN")
+    with patch.object(provider, "_get_door_lock_cluster", return_value=cluster):
+        await provider.async_get_usercodes()
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.VERIFICATION_FAILED
+    assert history.records[0].exception_class == "TimeoutError"
+    assert "SECRET_PIN" not in repr(history.records)
+
+
+async def test_cached_read_does_not_close_failure_run(provider, mock_hass):
+    """A cooldown cache read is not a successful retry."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.VERIFICATION_FAILED, slot=1)
+    provider._connected = True
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=AsyncMock()),
+        patch.object(provider, "_is_pin_read_in_cooldown", return_value=True),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        await provider.async_get_usercodes()
+    assert attempt is not None and attempt.cached_only
+    history.fail(Operation.READ, Reason.VERIFICATION_FAILED, slot=1)
+    assert history.records[0].count == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [(None, Reason.MALFORMED_RESPONSE), (MagicMock(spec=["status"]), Reason.SERVICE_FAILED)],
+)
+async def test_failed_response_records_read_failure(provider, mock_hass, response, reason):
+    """Cache fallbacks after invalid or rejected responses are not successful reads."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.return_value = response
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=cluster),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        result = await provider.async_get_usercodes()
+    assert len(result) == 3
+    assert attempt.recorded
+    assert [(record.slot, record.reason) for record in history.records] == [
+        (1, reason),
+        (2, reason),
+        (3, reason),
+    ]
 
 
 def setup_successful_connect(provider, identifiers=None):

@@ -12,6 +12,7 @@ import pytest
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import LockDisconnected, LockOperationFailed
+from custom_components.keymaster.failure_history import Reason, get_history, start_history
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.zigbee2mqtt import (
     Zigbee2MQTTLockProvider,
@@ -95,6 +96,17 @@ def mock_mqtt_enabled():
         return_value=True,
     ) as mock:
         yield mock
+
+
+async def test_failure_history_for_failed_slot_query(provider, mock_hass):
+    """MQTT query failures retain the class but not its message."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._handle_usercode_query_result(2, LockOperationFailed("SECRET_PIN"))
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].slot == 2
+    assert "SECRET_PIN" not in repr(history.records)
 
 
 def setup_successful_connect(

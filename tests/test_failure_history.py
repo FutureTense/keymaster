@@ -1,0 +1,266 @@
+"""Tests for volatile diagnostics failure history."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from custom_components.keymaster.coordinator import KeymasterCoordinator
+from custom_components.keymaster.exceptions import UsercodeReadError
+from custom_components.keymaster.failure_history import (
+    HISTORY_LIMIT,
+    FailureAttempt,
+    FailureHistory,
+    Operation,
+    Reason,
+    clear_history,
+    get_history,
+    start_history,
+)
+from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
+from homeassistant.core import HomeAssistant
+from homeassistant.util.dt import utcnow
+
+
+async def test_coalescing_and_success_boundaries() -> None:
+    """Only matching consecutive failures coalesce, until the matching success."""
+    history = FailureHistory()
+    first = utcnow()
+    second = first.replace(year=first.year + 1)
+    with patch("custom_components.keymaster.failure_history.utcnow", side_effect=[first, second]):
+        history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=2)
+        history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=2)
+    record = history.records[0]
+    assert (record.first_seen, record.last_seen, record.count) == (first, second, 2)
+    history.success(Operation.CLEAR, 2)
+    history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=2)
+    assert history.records[0].count == 3
+    history.success(Operation.SET, 2)
+    history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=2)
+    assert len(history.records) == 2
+    history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=3)
+    history.fail(Operation.SET, Reason.VALIDATION_FAILED, slot=3)
+    assert len(history.records) == 4
+
+
+async def test_eviction_and_isolation(hass: HomeAssistant) -> None:
+    """Evict the oldest event and clear only the requested entry."""
+    start_history(hass, "one")
+    start_history(hass, "two")
+    first = get_history(hass, "one")
+    second = get_history(hass, "two")
+    assert first is not None and second is not None
+    for slot in range(HISTORY_LIMIT + 1):
+        first.fail(Operation.SET, Reason.OPERATION_FAILED, slot=slot)
+    second.fail(Operation.READ, Reason.INCOMPLETE_READ)
+    assert len(first.records) == HISTORY_LIMIT
+    assert first.records[0].slot == 1
+    clear_history(hass, "one")
+    assert get_history(hass, "one") is None
+    assert get_history(hass, "two") is second
+    start_history(hass, "one")
+    restarted = get_history(hass, "one")
+    assert restarted is not None
+    assert not restarted.records
+
+
+async def test_concurrent_attempts_do_not_consume_each_others_failure() -> None:
+    """Concurrent failures remain associated with their originating attempt."""
+    history = FailureHistory()
+    ready = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def first() -> bool:
+        with FailureAttempt(history, Operation.SET, 1) as attempt:
+            ready.set()
+            await proceed.wait()
+            assert attempt is not None
+            return attempt.recorded
+
+    async def second() -> bool:
+        await ready.wait()
+        with FailureAttempt(history, Operation.SET, 2) as attempt:
+            history.fail(Operation.SET, Reason.SERVICE_FAILED, slot=2)
+            proceed.set()
+            assert attempt is not None
+            return attempt.recorded
+
+    results = await asyncio.gather(first(), second())
+    assert not results[0] and results[1]
+
+
+async def test_records_never_retain_exception_instances() -> None:
+    """Only a class name is retained, not an exception or its secret message."""
+    history = FailureHistory()
+    error = ValueError("secret-pin-and-name")
+    history.fail(Operation.SET, Reason.VALIDATION_FAILED, slot=1, exception_type=type(error))
+    assert history.records[0].exception_class == "ValueError"
+    assert "secret-pin-and-name" not in repr(history.records)
+
+
+async def test_history_rejects_uncontrolled_fields() -> None:
+    """Free-form failure reasons and non-integer slots are rejected."""
+    history = FailureHistory()
+    with pytest.raises(TypeError):
+        history.fail(Operation.READ, "SECRET_REASON")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        history.fail(Operation.READ, Reason.INCOMPLETE_READ, slot="SECRET_SLOT")  # type: ignore[arg-type]
+    assert not history.records
+
+
+async def test_attempt_records_raised_exception_without_changing_propagation() -> None:
+    """An unreported error is recorded, then propagates unchanged."""
+    history = FailureHistory()
+    error = TimeoutError("SECRET_CONTEXT")
+    with pytest.raises(TimeoutError) as raised, FailureAttempt(history, Operation.SET, 1):
+        raise error
+    assert raised.value is error
+    assert history.records[0].reason == Reason.OPERATION_FAILED
+    assert history.records[0].exception_class == "TimeoutError"
+    assert "SECRET_CONTEXT" not in repr(history.records)
+
+
+async def test_reload_discards_inflight_provider_failure(
+    hass: HomeAssistant, mock_provider
+) -> None:
+    """An operation from the old lifetime cannot contaminate the new history."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    old_history = get_history(hass, entry_id)
+    assert old_history is not None
+    with FailureAttempt(old_history, Operation.SET, 1):
+        clear_history(hass, entry_id)
+        start_history(hass, entry_id)
+        mock_provider._record_failure(Operation.SET, Reason.SERVICE_FAILED, slot=1)
+    new_history = get_history(hass, entry_id)
+    assert new_history is not None
+    assert not new_history.records
+
+
+async def test_coordinator_uses_specific_failure_without_duplicate(
+    hass: HomeAssistant, mock_provider
+) -> None:
+    """A provider-specific failure replaces the generic coordinator fallback."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    coordinator = KeymasterCoordinator(hass)
+    coordinator.async_schedule_keymaster_notifications = MagicMock()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1)},
+    )
+    lock.provider = mock_provider
+
+    async def specific_failure(*args, **kwargs):
+        history.fail(Operation.SET, Reason.VALIDATION_FAILED, slot=1)
+        return False
+
+    mock_provider.async_set_usercode = AsyncMock(side_effect=specific_failure)
+    assert not await coordinator._set_pin_on_provider(lock, 1, "1234")
+    assert [record.reason for record in history.records] == [Reason.VALIDATION_FAILED]
+    mock_provider.async_set_usercode = AsyncMock(return_value=True)
+    assert await coordinator._set_pin_on_provider(lock, 1, "1234")
+    mock_provider.async_set_usercode = AsyncMock(return_value=False)
+    assert not await coordinator._set_pin_on_provider(lock, 1, "1234")
+    assert [record.reason for record in history.records] == [
+        Reason.VALIDATION_FAILED,
+        Reason.OPERATION_FAILED,
+    ]
+
+
+async def test_coordinator_records_connection_exception(hass: HomeAssistant) -> None:
+    """A connection error is recorded for its lock without swallowing it."""
+    entry_id = "entry"
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    coordinator.kmlocks[entry_id] = KeymasterLock(
+        lock_name="name", lock_entity_id="lock.test", keymaster_config_entry_id=entry_id
+    )
+    with (
+        patch.object(
+            coordinator,
+            "_connect_and_update_lock",
+            AsyncMock(side_effect=TimeoutError("SECRET")),
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await coordinator._update_lock_data(entry_id)
+    assert history.records[0].operation == Operation.CONNECT
+    assert history.records[0].exception_class == "TimeoutError"
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_coordinator_records_generic_clear_and_read_failures(
+    hass: HomeAssistant, mock_provider
+) -> None:
+    """Failures without provider-specific details receive controlled fallback records."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+    mock_provider.async_clear_usercode = AsyncMock(return_value=False)
+    assert not await coordinator.clear_pin_from_lock(entry_id, 1)
+    mock_provider.async_get_usercodes = AsyncMock(side_effect=UsercodeReadError("SECRET"))
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_code_slots", AsyncMock()),
+    ):
+        await coordinator._update_lock_data(entry_id)
+    assert [record.reason for record in history.records] == [
+        Reason.OPERATION_FAILED,
+        Reason.INCOMPLETE_READ,
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize("initially_loaded", [True, False])
+async def test_old_connection_result_cannot_enter_new_history(
+    hass: HomeAssistant, initially_loaded: bool
+) -> None:
+    """A connection started before reload does not enter the new lifetime's history."""
+    entry_id = "entry"
+    if initially_loaded:
+        start_history(hass, entry_id)
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    coordinator.kmlocks[entry_id] = KeymasterLock(
+        lock_name="name", lock_entity_id="lock.test", keymaster_config_entry_id=entry_id
+    )
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def connect(**kwargs):
+        started.set()
+        await resume.wait()
+        return False
+
+    with patch.object(coordinator, "_connect_and_update_lock", AsyncMock(side_effect=connect)):
+        task = asyncio.create_task(coordinator._update_lock_data(entry_id))
+        await started.wait()
+        clear_history(hass, entry_id)
+        start_history(hass, entry_id)
+        resume.set()
+        await task
+    history = get_history(hass, entry_id)
+    assert history is not None
+    assert not history.records

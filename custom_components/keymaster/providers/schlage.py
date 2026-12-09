@@ -22,8 +22,9 @@ from typing import Any, cast
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import UsercodeReadError
+from custom_components.keymaster.failure_history import Operation, Phase, Reason
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from ._base import BaseLockProvider, CodeSlot
 
@@ -294,6 +295,7 @@ class SchlageLockProvider(BaseLockProvider):
                 return_response=True,
             )
         except HomeAssistantError as e:
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(e))
             _LOGGER.error(
                 "[SchlageProvider] Failed to get codes: %s: %s",
                 e.__class__.__qualname__,
@@ -302,6 +304,7 @@ class SchlageLockProvider(BaseLockProvider):
             return None
 
         if not isinstance(response, dict) or not response:
+            self._record_attempt_failure(Reason.MALFORMED_RESPONSE)
             _LOGGER.error("[SchlageProvider] Invalid get_codes response")
             return None
 
@@ -313,6 +316,7 @@ class SchlageLockProvider(BaseLockProvider):
             and isinstance(code_data.get("code"), str)
             for code_data in entity_response.values()
         ):
+            self._record_attempt_failure(Reason.MALFORMED_RESPONSE)
             _LOGGER.error("[SchlageProvider] Invalid get_codes response")
             return None
         return cast(dict[str, dict[str, str]], entity_response)
@@ -418,6 +422,9 @@ class SchlageLockProvider(BaseLockProvider):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, slot=prospective_slot, exception_type=type(e)
+            )
             err_msg = "[REDACTED]" if self.redact_slot_names else str(e)
             _LOGGER.error(
                 "[SchlageProvider] Failed to remove untagged code '%s' before tagging slot %d: %s: %s",
@@ -433,6 +440,9 @@ class SchlageLockProvider(BaseLockProvider):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, slot=prospective_slot, exception_type=type(e)
+            )
             err_msg = "[REDACTED]" if self.redact_slot_names else str(e)
             _LOGGER.error(
                 "[SchlageProvider] Failed to tag code '%s' for slot %d: %s: %s",
@@ -451,6 +461,13 @@ class SchlageLockProvider(BaseLockProvider):
             except asyncio.CancelledError:
                 raise
             except Exception as rollback_err:  # noqa: BLE001
+                self._record_failure(
+                    Operation.READ,
+                    Reason.ROLLBACK_FAILED,
+                    slot=prospective_slot,
+                    phase=Phase.ROLLBACK,
+                    exception_type=type(rollback_err),
+                )
                 # If rollback also fails, the code has been removed and cannot be recovered.
                 rollback_err_msg = "[REDACTED]" if self.redact_slot_names else str(rollback_err)
                 _LOGGER.error(
@@ -553,6 +570,7 @@ class SchlageLockProvider(BaseLockProvider):
         """
         codes = await self._async_get_codes()
         if codes is None:
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ, fallback=True)
             raise UsercodeReadError("Unable to read Schlage codes")
 
         # Determine the managed slot range from the keymaster config.
@@ -569,6 +587,7 @@ class SchlageLockProvider(BaseLockProvider):
         )
 
         if not snapshot_current:
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ)
             raise UsercodeReadError(
                 "Schlage codes changed while tagging untagged codes", observed=result
             )
@@ -607,6 +626,9 @@ class SchlageLockProvider(BaseLockProvider):
         """
         codes = await self._async_get_codes()
         if codes is None:
+            self._record_failure(
+                Operation.SET, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+            )
             _LOGGER.error(
                 "[SchlageProvider] Unable to read codes before setting slot %s",
                 slot_num,
@@ -635,6 +657,9 @@ class SchlageLockProvider(BaseLockProvider):
             try:
                 await self._async_delete_code(existing_full_name)
             except HomeAssistantError as e:
+                self._record_failure(
+                    Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                )
                 _LOGGER.error(
                     "[SchlageProvider] Failed to remove existing code '%s' before updating slot %s: %s",
                     self.redact_name(existing_full_name),
@@ -648,6 +673,14 @@ class SchlageLockProvider(BaseLockProvider):
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
+            self._record_failure(
+                Operation.SET,
+                Reason.VALIDATION_FAILED
+                if isinstance(e, ServiceValidationError)
+                else Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+            )
             err_msg = "[REDACTED]" if self.redact_slot_names else str(e)
             _LOGGER.error(
                 "[SchlageProvider] Failed to set usercode on slot %s: %s: %s",
@@ -667,6 +700,13 @@ class SchlageLockProvider(BaseLockProvider):
                     except asyncio.CancelledError:
                         raise
                     except Exception as rollback_err:  # noqa: BLE001
+                        self._record_failure(
+                            Operation.SET,
+                            Reason.ROLLBACK_FAILED,
+                            slot=slot_num,
+                            phase=Phase.ROLLBACK,
+                            exception_type=type(rollback_err),
+                        )
                         rollback_err_msg = (
                             "[REDACTED]" if self.redact_slot_names else str(rollback_err)
                         )
@@ -677,6 +717,12 @@ class SchlageLockProvider(BaseLockProvider):
                             rollback_err_msg,
                         )
                 else:
+                    self._record_failure(
+                        Operation.SET,
+                        Reason.ROLLBACK_UNAVAILABLE,
+                        slot=slot_num,
+                        phase=Phase.ROLLBACK,
+                    )
                     _LOGGER.error(
                         "[SchlageProvider] Existing code '%s' was deleted from slot %s, "
                         "but cannot be restored because its PIN was missing or masked",
@@ -692,6 +738,9 @@ class SchlageLockProvider(BaseLockProvider):
         """Clear user code from a virtual slot."""
         codes = await self._async_get_codes()
         if codes is None:
+            self._record_failure(
+                Operation.CLEAR, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+            )
             _LOGGER.error(
                 "[SchlageProvider] Unable to read codes before clearing slot %s",
                 slot_num,
@@ -714,6 +763,9 @@ class SchlageLockProvider(BaseLockProvider):
         try:
             await self._async_delete_code(target_name)
         except HomeAssistantError as e:
+            self._record_failure(
+                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+            )
             _LOGGER.error(
                 "[SchlageProvider] Failed to clear usercode from slot %s: %s: %s",
                 slot_num,
