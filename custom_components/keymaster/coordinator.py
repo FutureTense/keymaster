@@ -2806,6 +2806,10 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 and (
                     last_failure.slot in read_attempt.cached_slots
                     or (last_failure.slot is None and bool(read_attempt.cached_slots))
+                    or (
+                        last_failure.slot is not None
+                        and all(slot.slot_num != last_failure.slot for slot in usercodes)
+                    )
                 )
             )
             and (

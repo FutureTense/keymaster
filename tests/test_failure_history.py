@@ -356,7 +356,9 @@ async def test_cached_forced_read_does_not_close_bulk_read_failure(
     assert history.records[0].count == 2
 
 
-@pytest.mark.parametrize(("failed_slot", "should_coalesce"), [(1, True), (2, False), (None, True)])
+@pytest.mark.parametrize(
+    ("failed_slot", "should_coalesce"), [(1, True), (2, False), (3, True), (None, True)]
+)
 async def test_mixed_read_only_recovers_queried_failure(
     hass: HomeAssistant, mock_provider, failed_slot: int | None, should_coalesce: bool
 ) -> None:
@@ -392,6 +394,83 @@ async def test_mixed_read_only_recovers_queried_failure(
     history.fail(Operation.READ, Reason.DISCONNECTED, slot=failed_slot)
     assert len(history.records) == (1 if should_coalesce else 2)
     assert history.records[0].count == (2 if should_coalesce else 1)
+
+
+@pytest.mark.parametrize(("returned_slots", "recovered"), [([], False), ([2], False), ([1], True)])
+async def test_only_matching_device_read_ends_slot_failure_run(
+    hass: HomeAssistant, mock_provider, returned_slots: list[int], recovered: bool
+) -> None:
+    """Empty and unrelated reads do not mark a failed slot as recovered."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.SERVICE_FAILED, slot=1)
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1), 2: KeymasterCodeSlot(number=2)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+    mock_provider.async_get_usercodes = AsyncMock(
+        return_value=[CodeSlot(slot, "1234", True) for slot in returned_slots]
+    )
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_slot", AsyncMock()),
+        patch.object(coordinator, "_sync_pin", AsyncMock()),
+    ):
+        await coordinator._update_lock_data(entry_id)
+    history.fail(Operation.READ, Reason.SERVICE_FAILED, slot=1)
+    assert len(history.records) == (2 if recovered else 1)
+    assert history.records[0].count == (1 if recovered else 2)
+
+
+@pytest.mark.parametrize("concurrent_slot", [1, 2])
+async def test_new_failure_during_slot_sync_is_not_closed_by_old_read(
+    hass: HomeAssistant, mock_provider, concurrent_slot: int
+) -> None:
+    """A concurrent failure, including a coalesced one, survives an earlier read."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.SERVICE_FAILED, slot=1)
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+    mock_provider.async_get_usercodes = AsyncMock(return_value=[CodeSlot(1, "1234", True)])
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def synchronize(**kwargs):
+        started.set()
+        await resume.wait()
+
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_code_slots", AsyncMock(side_effect=synchronize)),
+    ):
+        task = asyncio.create_task(coordinator._update_lock_data(entry_id))
+        await started.wait()
+        history.fail(Operation.READ, Reason.SERVICE_FAILED, slot=concurrent_slot)
+        resume.set()
+        await task
+    history.fail(Operation.READ, Reason.SERVICE_FAILED, slot=concurrent_slot)
+    assert history.records[-1].count == (3 if concurrent_slot == 1 else 2)
 
 
 @pytest.mark.parametrize("initially_loaded", [True, False])

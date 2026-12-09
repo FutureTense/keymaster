@@ -158,6 +158,35 @@ async def test_mqtt_publish_service_failures_preserve_distinct_causes(provider, 
     assert "SECRET" not in repr(history.records)
 
 
+@pytest.mark.parametrize(
+    ("error", "raised", "reason"),
+    [
+        (OSError("SECRET"), LockDisconnected, Reason.DISCONNECTED),
+        (ServiceValidationError("SECRET"), LockOperationFailed, Reason.SERVICE_FAILED),
+    ],
+)
+async def test_wrapped_write_failure_records_source_once(
+    provider, mock_hass, error, raised, reason
+):
+    """A provider-specific source failure suppresses the generic attempt fallback."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch("homeassistant.components.mqtt.async_publish", AsyncMock(side_effect=error)),
+        pytest.raises(raised),
+        FailureAttempt(history, Operation.SET, 2),
+    ):
+        await provider.async_set_usercode(2, "SECRET_PIN")
+    assert len(history.records) == 1
+    assert (history.records[0].reason, history.records[0].exception_class) == (
+        reason,
+        type(error).__name__,
+    )
+    assert "SECRET" not in repr(history.records)
+
+
 async def test_unrelated_disconnect_without_cause(provider, mock_hass):
     """A disconnected query without a chained cause keeps its own class."""
     start_history(mock_hass, provider.keymaster_config_entry.entry_id)

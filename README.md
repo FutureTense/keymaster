@@ -101,6 +101,11 @@ failure records with timestamps and controlled reasons. This history starts
 when the integration loads, is lost on reload, removal or restart, and is not
 an audit log.
 
+Lock states are limited to `locked`, `unlocked`, `locking`, `unlocking`, `open`,
+`opening`, `jammed`, `unknown`, and `unavailable`; door states are limited to
+`open`, `closed`, `on`, `off`, `unknown`, and `unavailable`. A missing entity or
+unrecognized state is reported as `null`, never as a raw vendor value.
+
 Home Assistant adds its own metadata to the download, including an opaque
 config-entry identifier in the filename, Keymaster repair-issue metadata for
 other entries, timezone, and installed custom-component versions. Review the

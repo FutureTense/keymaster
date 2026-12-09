@@ -136,6 +136,27 @@ async def test_missing_related_entry_is_anonymized(hass: HomeAssistant) -> None:
     assert "missing-parent" not in json.dumps(result)
 
 
+async def test_cyclic_topology_is_finite_and_excludes_unrelated_missing_parent(
+    hass: HomeAssistant,
+) -> None:
+    """Cycles terminate and dangling references outside the component are omitted."""
+    entries = [
+        MockConfigEntry(domain=DOMAIN, entry_id="a", data={CONF_PARENT_ENTRY_ID: "b"}),
+        MockConfigEntry(domain=DOMAIN, entry_id="b", data={CONF_PARENT_ENTRY_ID: "c"}),
+        MockConfigEntry(domain=DOMAIN, entry_id="c", data={CONF_PARENT_ENTRY_ID: "a"}),
+        MockConfigEntry(
+            domain=DOMAIN, entry_id="unrelated", data={CONF_PARENT_ENTRY_ID: "missing-parent"}
+        ),
+    ]
+    for entry in entries:
+        entry.add_to_hass(hass)
+    topology = (await async_get_config_entry_diagnostics(hass, entries[0]))["topology"]
+    assert len(topology["nodes"]) == 3
+    assert len(topology["links"]) == 3
+    assert all(node["entry_available"] for node in topology["nodes"])
+    assert "missing-parent" not in json.dumps(topology)
+
+
 @pytest.mark.parametrize(
     ("lock_state", "door_state", "expected_lock", "expected_door"),
     [
