@@ -140,6 +140,8 @@ async def test_missing_related_entry_is_anonymized(hass: HomeAssistant) -> None:
     ("lock_state", "door_state", "expected_lock", "expected_door"),
     [
         ("jammed", "unavailable", "jammed", "unavailable"),
+        ("open", "closed", "open", "closed"),
+        ("opening", "on", "opening", "on"),
         ("SECRET_STATE", "SECRET_STATE", None, None),
     ],
 )

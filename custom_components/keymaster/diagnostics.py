@@ -35,7 +35,17 @@ _PROVIDERS = {
     "local_akuvox": "akuvox",
 }
 _LOCK_STATES = frozenset(
-    {"locked", "unlocked", "locking", "unlocking", "jammed", "unknown", "unavailable"}
+    {
+        "locked",
+        "unlocked",
+        "locking",
+        "unlocking",
+        "open",
+        "opening",
+        "jammed",
+        "unknown",
+        "unavailable",
+    }
 )
 _DOOR_STATES = frozenset({"open", "closed", "on", "off", "unknown", "unavailable"})
 
