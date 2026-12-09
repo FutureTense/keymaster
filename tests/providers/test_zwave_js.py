@@ -235,6 +235,31 @@ async def test_forced_read_failure_records_slot(
     assert "SECRET" not in repr(history.records)
 
 
+async def test_legacy_clear_verification_retains_server_error(
+    zwave_provider, mock_hass, mock_zwave_node
+):
+    """A server error while verifying clear is not reported as a mismatch."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    zwave_provider._node = mock_zwave_node
+    mock_zwave_node.status = NodeStatus.ALIVE
+    with (
+        patch("custom_components.keymaster.providers.zwave_js.clear_usercode", AsyncMock()),
+        patch(
+            "custom_components.keymaster.providers.zwave_js.get_usercode",
+            side_effect=BaseZwaveJSServerError("SECRET"),
+        ),
+        FailureAttempt(history, Operation.CLEAR, 1),
+    ):
+        assert not await zwave_provider.async_clear_usercode(1)
+    assert len(history.records) == 1
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].exception_class == "BaseZwaveJSServerError"
+    assert "SECRET" not in repr(history.records)
+
+
 class TestZWaveJSLockProviderProperties:
     """Test ZWaveJSLockProvider properties."""
 
@@ -920,6 +945,51 @@ class TestZWaveJSLockProviderCredentialCC:
         zwave_provider._node = mock_zwave_node
         zwave_provider._uses_credential_cc = True
         return zwave_provider, access_control
+
+    @pytest.mark.parametrize("operation", [Operation.SET, Operation.CLEAR])
+    async def test_verification_retains_server_error(
+        self, credential_provider, mock_hass, operation
+    ):
+        """A credential verification exception keeps its class without a duplicate mismatch."""
+        provider, access_control = credential_provider
+        mock_hass.data = {}
+        start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        assert history is not None
+        access_control.get_user = AsyncMock(side_effect=BaseZwaveJSServerError("SECRET"))
+        access_control.set_credential = AsyncMock(
+            return_value=FakeSetCredentialResult.ERROR_UNKNOWN
+        )
+        access_control.delete_credential = AsyncMock(return_value=FakeSetCredentialResult.OK)
+        access_control.delete_user = AsyncMock(return_value=FakeSetUserResult.OK)
+        with FailureAttempt(history, operation, 1):
+            if operation == Operation.SET:
+                assert not await provider.async_set_usercode(1, "1234")
+            else:
+                assert not await provider.async_clear_usercode(1)
+        assert len(history.records) == 1
+        assert (history.records[0].operation, history.records[0].reason) == (
+            operation,
+            Reason.SERVICE_FAILED,
+        )
+        assert history.records[0].exception_class == "BaseZwaveJSServerError"
+        assert "SECRET" not in repr(history.records)
+
+    async def test_verification_mismatch_remains_distinct(self, credential_provider, mock_hass):
+        """A successful verification read with mismatched data is not a service error."""
+        provider, access_control = credential_provider
+        mock_hass.data = {}
+        start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        assert history is not None
+        access_control.set_credential = AsyncMock(
+            return_value=FakeSetCredentialResult.ERROR_UNKNOWN
+        )
+        with FailureAttempt(history, Operation.SET, 1):
+            assert not await provider.async_set_usercode(1, "1234")
+        assert len(history.records) == 1
+        assert history.records[0].reason == Reason.VERIFICATION_FAILED
+        assert history.records[0].exception_class is None
 
     async def test_verify_credential_state_without_node(self, zwave_provider, monkeypatch):
         """Test credential state verification fails without a node."""
