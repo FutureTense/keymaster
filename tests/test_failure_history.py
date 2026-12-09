@@ -356,6 +356,44 @@ async def test_cached_forced_read_does_not_close_bulk_read_failure(
     assert history.records[0].count == 2
 
 
+@pytest.mark.parametrize(("failed_slot", "should_coalesce"), [(1, True), (2, False), (None, True)])
+async def test_mixed_read_only_recovers_queried_failure(
+    hass: HomeAssistant, mock_provider, failed_slot: int | None, should_coalesce: bool
+) -> None:
+    """A mixed read only recovers a failed slot when that slot was actually queried."""
+    entry_id = mock_provider.keymaster_config_entry.entry_id
+    start_history(hass, entry_id)
+    history = get_history(hass, entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=failed_slot)
+    coordinator = KeymasterCoordinator(hass)
+    coordinator._initial_setup_done_event.set()
+    lock = KeymasterLock(
+        lock_name="name",
+        lock_entity_id="lock.test_lock",
+        keymaster_config_entry_id=entry_id,
+        code_slots={1: KeymasterCodeSlot(number=1), 2: KeymasterCodeSlot(number=2)},
+        connected=True,
+    )
+    lock.provider = mock_provider
+    coordinator.kmlocks[entry_id] = lock
+
+    async def mixed_read() -> list[CodeSlot]:
+        mock_provider._record_cached_slots({1})
+        return [CodeSlot(1, "1234", True), CodeSlot(2, "5678", True)]
+
+    mock_provider.async_get_usercodes = AsyncMock(side_effect=mixed_read)
+    with (
+        patch.object(coordinator, "_connect_and_update_lock", AsyncMock(return_value=True)),
+        patch.object(coordinator, "_update_slot", AsyncMock()),
+        patch.object(coordinator, "_sync_pin", AsyncMock()),
+    ):
+        await coordinator._update_lock_data(entry_id)
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=failed_slot)
+    assert len(history.records) == (1 if should_coalesce else 2)
+    assert history.records[0].count == (2 if should_coalesce else 1)
+
+
 @pytest.mark.parametrize("initially_loaded", [True, False])
 async def test_old_connection_result_cannot_enter_new_history(
     hass: HomeAssistant, initially_loaded: bool

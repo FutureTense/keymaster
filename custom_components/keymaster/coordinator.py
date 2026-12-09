@@ -2800,6 +2800,14 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             and history is not None
             and read_attempt is not None
             and not read_attempt.cached_only
+            and not (
+                last_failure is not None
+                and last_failure.operation == Operation.READ
+                and (
+                    last_failure.slot in read_attempt.cached_slots
+                    or (last_failure.slot is None and bool(read_attempt.cached_slots))
+                )
+            )
             and (
                 not history.records
                 or (
@@ -2980,7 +2988,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 with FailureAttempt(history, Operation.READ, code_slot_num) as attempt:
                     refreshed = await kmlock.provider.async_refresh_usercode(code_slot_num)
                     if attempt.cached_only and read_attempt is not None:
-                        read_attempt.cached_only = True
+                        read_attempt.cached_slots.add(code_slot_num)
                     if (
                         history is not None
                         and refreshed is not None

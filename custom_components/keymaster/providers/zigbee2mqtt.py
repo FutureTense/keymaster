@@ -365,6 +365,9 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         ]
 
         if missing_slots:
+            self._record_cached_slots(
+                set(range(slot_start, slot_start + slot_count)) - set(missing_slots)
+            )
             coros = [self._async_query_slot(i) for i in missing_slots]
             results = await asyncio.gather(*coros, return_exceptions=True)
             for slot_num, res in zip(missing_slots, results, strict=False):

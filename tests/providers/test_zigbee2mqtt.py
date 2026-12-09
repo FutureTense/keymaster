@@ -162,6 +162,25 @@ async def test_cached_slot_refresh_does_not_close_failure_run(provider, mock_has
     assert history.records[0].count == 2
 
 
+async def test_mixed_read_identifies_cached_slots(provider, mock_hass):
+    """A read mixing cached and queried slots identifies only the cached slots."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 2
+    provider._usercodes_cache[1] = CodeSlot(1, "1234", True)
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch.object(
+            provider, "_async_query_slot", AsyncMock(return_value=CodeSlot(2, None, False))
+        ),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        await provider.async_get_usercodes()
+    assert not attempt.cached_only
+    assert attempt.cached_slots == {1}
+
+
 def setup_successful_connect(
     provider,
     mock_hass,

@@ -197,6 +197,12 @@ class BaseLockProvider(ABC):
         if history is not None and (attempt := current_attempt(history)) is not None:
             attempt.cached_only = True
 
+    def _record_cached_slots(self, slots: set[int]) -> None:
+        """Mark slots returned from cache during a mixed read."""
+        history = get_history(self.hass, self.keymaster_config_entry.entry_id)
+        if history is not None and (attempt := current_attempt(history)) is not None:
+            attempt.cached_slots.update(slots)
+
     @property
     @abstractmethod
     def domain(self) -> str:

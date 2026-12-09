@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import TracebackType
@@ -128,6 +128,7 @@ class Attempt:
     owner: asyncio.Task[Any] | None
     recorded: bool = False
     cached_only: bool = False
+    cached_slots: set[int] = field(default_factory=set)
 
 
 _active_attempt: ContextVar[Attempt | None] = ContextVar("keymaster_failure_attempt", default=None)
