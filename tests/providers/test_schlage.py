@@ -11,6 +11,14 @@ import pytest
 
 from custom_components.keymaster.const import CONF_REDACT_SLOT_NAMES
 from custom_components.keymaster.exceptions import UsercodeReadError
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Phase,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.schlage import (
     SchlageLockProvider,
@@ -20,7 +28,7 @@ from custom_components.keymaster.providers.schlage import (
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -68,6 +76,108 @@ def schlage_provider(mock_hass, mock_entity_registry, mock_device_registry, mock
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+async def test_failure_history_validation_and_rollback(schlage_provider, mock_hass):
+    """Record replacement validation and failed rollback separately without secrets."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    with (
+        patch.object(
+            schlage_provider,
+            "_async_get_codes",
+            AsyncMock(return_value={"id": {"name": "[KM:1] SECRET_NAME", "code": "SECRET_PIN"}}),
+        ),
+        patch.object(schlage_provider, "_async_delete_code", AsyncMock()),
+        patch.object(
+            schlage_provider,
+            "_async_add_code",
+            AsyncMock(
+                side_effect=[
+                    ServiceValidationError("SECRET_VALIDATION"),
+                    HomeAssistantError("SECRET_ROLLBACK"),
+                ]
+            ),
+        ),
+    ):
+        assert not await schlage_provider.async_set_usercode(1, "SECRET_NEW_PIN")
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert [record.reason for record in history.records] == [
+        Reason.VALIDATION_FAILED,
+        Reason.ROLLBACK_FAILED,
+    ]
+    assert history.records[-1].phase == Phase.ROLLBACK
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_failure_history_malformed_read_has_no_duplicate(schlage_provider, mock_hass):
+    """Malformed Schlage responses retain no payload and suppress a generic fallback."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    mock_hass.services.async_call.return_value = {"SECRET_RAW_PAYLOAD": "SECRET_PIN"}
+    with FailureAttempt(history, Operation.SET, 1):
+        assert not await schlage_provider.async_set_usercode(1, "SECRET_PIN")
+    assert [record.reason for record in history.records] == [Reason.MALFORMED_RESPONSE]
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_failed_tagging_records_one_specific_failure_per_attempt(schlage_provider, mock_hass):
+    """Tagging failures coalesce without an additional incomplete-read record."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    with (
+        patch.object(
+            schlage_provider,
+            "_async_get_codes",
+            AsyncMock(return_value={"id": {"name": "SECRET_NAME", "code": "1234"}}),
+        ),
+        patch.object(
+            schlage_provider,
+            "_async_delete_code",
+            AsyncMock(side_effect=HomeAssistantError("SECRET")),
+        ),
+    ):
+        for _ in range(2):
+            with FailureAttempt(history, Operation.READ), pytest.raises(UsercodeReadError):
+                await schlage_provider.async_get_usercodes()
+    assert len(history.records) == 1
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].count == 2
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_failed_tagging_preserves_distinct_rollback_failure(schlage_provider, mock_hass):
+    """A failed rollback remains separate without a redundant read summary."""
+    mock_hass.data = {}
+    start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    with (
+        patch.object(
+            schlage_provider,
+            "_async_get_codes",
+            AsyncMock(return_value={"id": {"name": "SECRET_NAME", "code": "1234"}}),
+        ),
+        patch.object(schlage_provider, "_async_delete_code", AsyncMock()),
+        patch.object(
+            schlage_provider,
+            "_async_add_code",
+            AsyncMock(side_effect=[HomeAssistantError("SECRET"), HomeAssistantError("SECRET")]),
+        ),
+        FailureAttempt(history, Operation.READ),
+        pytest.raises(UsercodeReadError),
+    ):
+        await schlage_provider.async_get_usercodes()
+    assert [record.reason for record in history.records] == [
+        Reason.SERVICE_FAILED,
+        Reason.ROLLBACK_FAILED,
+    ]
+    assert history.records[1].phase == Phase.ROLLBACK
 
 
 async def _read_failure(provider: SchlageLockProvider) -> list[CodeSlot]:

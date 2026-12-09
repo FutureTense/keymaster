@@ -11,6 +11,13 @@ import pytest
 from zigpy.zcl.clusters.closures import DoorLock
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START, COORDINATOR, DOMAIN
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.zha import ZHALockProvider
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -129,6 +136,135 @@ def mock_zha_gateway(mock_hass, mock_zha_cluster):
         "cluster": mock_zha_cluster,
         "get_gateway_proxy": mock_zha_helpers.get_zha_gateway_proxy,
     }
+
+
+async def test_failure_history_records_read_timeout(provider, mock_hass):
+    """A read timeout records only a controlled reason and exception class."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.side_effect = TimeoutError("SECRET_PIN")
+    with patch.object(provider, "_get_door_lock_cluster", return_value=cluster):
+        await provider.async_get_usercodes()
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.VERIFICATION_FAILED
+    assert history.records[0].exception_class == "TimeoutError"
+    assert "SECRET_PIN" not in repr(history.records)
+
+
+async def test_cached_read_does_not_close_failure_run(provider, mock_hass):
+    """A cooldown cache read is not a successful retry."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.VERIFICATION_FAILED, slot=1)
+    provider._connected = True
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=AsyncMock()),
+        patch.object(provider, "_is_pin_read_in_cooldown", return_value=True),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        await provider.async_get_usercodes()
+    assert attempt is not None and attempt.cached_only
+    history.fail(Operation.READ, Reason.VERIFICATION_FAILED, slot=1)
+    assert history.records[0].count == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (None, Reason.MALFORMED_RESPONSE),
+        (MagicMock(spec=["status"]), Reason.SERVICE_FAILED),
+        ("SECRET", Reason.MALFORMED_RESPONSE),
+        ([1], Reason.MALFORMED_RESPONSE),
+        ([1, None, 1, "SECRET"], Reason.MALFORMED_RESPONSE),
+        (MagicMock(user_status=None, code="SECRET"), Reason.MALFORMED_RESPONSE),
+    ],
+)
+async def test_failed_response_records_read_failure(provider, mock_hass, response, reason):
+    """Cache fallbacks after invalid or rejected responses are not successful reads."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.return_value = response
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=cluster),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        result = await provider.async_get_usercodes()
+    assert len(result) == 3
+    assert attempt.recorded
+    assert [(record.slot, record.reason) for record in history.records] == [
+        (1, reason),
+        (2, reason),
+        (3, reason),
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason", "exception_class"),
+    [
+        (TimeoutError("SECRET"), Reason.VERIFICATION_FAILED, "TimeoutError"),
+        (ValueError("SECRET"), Reason.SERVICE_FAILED, "ValueError"),
+        (MagicMock(spec=["status"]), Reason.SERVICE_FAILED, None),
+        (None, Reason.MALFORMED_RESPONSE, None),
+        ("SECRET", Reason.MALFORMED_RESPONSE, None),
+        ([1], Reason.MALFORMED_RESPONSE, None),
+        ([1, None, 1, "SECRET"], Reason.MALFORMED_RESPONSE, None),
+        (MagicMock(user_status=None, code="SECRET"), Reason.MALFORMED_RESPONSE, None),
+    ],
+)
+async def test_forced_read_failure_records_slot(
+    provider, mock_hass, failure, reason, exception_class
+):
+    """Forced reads retain the slot and controlled failure, not raw data."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    if isinstance(failure, BaseException):
+        cluster.get_pin_code.side_effect = failure
+    else:
+        cluster.get_pin_code.return_value = failure
+    with (
+        patch.object(provider, "_get_door_lock_cluster", return_value=cluster),
+        FailureAttempt(history, Operation.READ, 2) as attempt,
+    ):
+        await provider.async_refresh_usercode(2)
+    assert attempt.recorded
+    assert (history.records[0].slot, history.records[0].reason) == (2, reason)
+    assert history.records[0].exception_class == exception_class
+    assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        [1, DoorLock.UserStatus.Available, 1, ""],
+        MagicMock(user_status=DoorLock.UserStatus.Enabled, code="1234"),
+    ],
+)
+async def test_valid_read_responses_do_not_record_failure(provider, mock_hass, response):
+    """Supported sequence and structured responses remain successful reads."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider._connected = True
+    cluster = AsyncMock()
+    cluster.get_pin_code.return_value = response
+    with patch.object(provider, "_get_door_lock_cluster", return_value=cluster):
+        with FailureAttempt(history, Operation.READ) as bulk:
+            await provider.async_get_usercodes()
+        with FailureAttempt(history, Operation.READ, 1) as forced:
+            await provider.async_refresh_usercode(1)
+    assert not bulk.recorded
+    assert not forced.recorded
+    assert not history.records
 
 
 def setup_successful_connect(provider, identifiers=None):

@@ -12,6 +12,13 @@ import pytest
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import LockDisconnected, LockOperationFailed
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers._base import CodeSlot
 from custom_components.keymaster.providers.zigbee2mqtt import (
     Zigbee2MQTTLockProvider,
@@ -20,7 +27,7 @@ from custom_components.keymaster.providers.zigbee2mqtt import (
 )
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 
@@ -95,6 +102,133 @@ def mock_mqtt_enabled():
         return_value=True,
     ) as mock:
         yield mock
+
+
+async def test_failure_history_for_failed_slot_query(provider, mock_hass):
+    """MQTT query failures retain the class but not its message."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._handle_usercode_query_result(2, LockOperationFailed("SECRET_PIN"))
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].slot == 2
+    assert "SECRET_PIN" not in repr(history.records)
+
+
+async def test_mqtt_publish_disconnect_preserves_cause_class(provider, mock_hass):
+    """A child-task publish error is classified without retaining its secret message."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 1
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch(
+            "homeassistant.components.mqtt.async_publish",
+            AsyncMock(side_effect=OSError("SECRET")),
+        ),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        assert await provider.async_get_usercodes() == []
+    assert attempt.recorded
+    assert [(r.slot, r.reason, r.exception_class) for r in history.records] == [
+        (1, Reason.DISCONNECTED, "OSError")
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_mqtt_publish_service_failures_preserve_distinct_causes(provider, mock_hass):
+    """Wrapped service failures retain their class and do not coalesce across causes."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 1
+    setup_successful_connect(provider, mock_hass)
+    with patch(
+        "homeassistant.components.mqtt.async_publish",
+        AsyncMock(side_effect=[HomeAssistantError("SECRET"), ServiceValidationError("SECRET")]),
+    ):
+        for _ in range(2):
+            with FailureAttempt(history, Operation.READ):
+                await provider.async_get_usercodes()
+    assert [(r.reason, r.exception_class) for r in history.records] == [
+        (Reason.SERVICE_FAILED, "HomeAssistantError"),
+        (Reason.SERVICE_FAILED, "ServiceValidationError"),
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize(
+    ("error", "raised", "reason"),
+    [
+        (OSError("SECRET"), LockDisconnected, Reason.DISCONNECTED),
+        (ServiceValidationError("SECRET"), LockOperationFailed, Reason.SERVICE_FAILED),
+    ],
+)
+async def test_wrapped_write_failure_records_source_once(
+    provider, mock_hass, error, raised, reason
+):
+    """A provider-specific source failure suppresses the generic attempt fallback."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch("homeassistant.components.mqtt.async_publish", AsyncMock(side_effect=error)),
+        pytest.raises(raised),
+        FailureAttempt(history, Operation.SET, 2),
+    ):
+        await provider.async_set_usercode(2, "SECRET_PIN")
+    assert len(history.records) == 1
+    assert (history.records[0].reason, history.records[0].exception_class) == (
+        reason,
+        type(error).__name__,
+    )
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_unrelated_disconnect_without_cause(provider, mock_hass):
+    """A disconnected query without a chained cause keeps its own class."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    provider._handle_usercode_query_result(1, LockDisconnected("SECRET"))
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.DISCONNECTED
+    assert history.records[0].exception_class == "LockDisconnected"
+
+
+async def test_cached_slot_refresh_does_not_close_failure_run(provider, mock_hass):
+    """A forced-refresh fallback reads cache only and cannot establish recovery."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=2)
+    provider._usercodes_cache[2] = CodeSlot(2, None, True)
+    with FailureAttempt(history, Operation.READ, 2) as attempt:
+        assert await provider.async_refresh_usercode(2) == CodeSlot(2, None, True)
+    assert attempt.cached_only
+    history.fail(Operation.READ, Reason.DISCONNECTED, slot=2)
+    assert len(history.records) == 1
+    assert history.records[0].count == 2
+
+
+async def test_mixed_read_identifies_cached_slots(provider, mock_hass):
+    """A read mixing cached and queried slots identifies only the cached slots."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 2
+    provider._usercodes_cache[1] = CodeSlot(1, "1234", True)
+    setup_successful_connect(provider, mock_hass)
+    with (
+        patch.object(
+            provider, "_async_query_slot", AsyncMock(return_value=CodeSlot(2, None, False))
+        ),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        await provider.async_get_usercodes()
+    assert not attempt.cached_only
+    assert attempt.cached_slots == {1}
 
 
 def setup_successful_connect(
