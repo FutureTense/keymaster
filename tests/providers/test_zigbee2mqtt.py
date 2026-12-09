@@ -27,7 +27,7 @@ from custom_components.keymaster.providers.zigbee2mqtt import (
 )
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 
@@ -133,6 +133,27 @@ async def test_mqtt_publish_disconnect_preserves_cause_class(provider, mock_hass
     assert attempt.recorded
     assert [(r.slot, r.reason, r.exception_class) for r in history.records] == [
         (1, Reason.DISCONNECTED, "OSError")
+    ]
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_mqtt_publish_service_failures_preserve_distinct_causes(provider, mock_hass):
+    """Wrapped service failures retain their class and do not coalesce across causes."""
+    start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    provider.keymaster_config_entry.data[CONF_SLOTS] = 1
+    setup_successful_connect(provider, mock_hass)
+    with patch(
+        "homeassistant.components.mqtt.async_publish",
+        AsyncMock(side_effect=[HomeAssistantError("SECRET"), ServiceValidationError("SECRET")]),
+    ):
+        for _ in range(2):
+            with FailureAttempt(history, Operation.READ):
+                await provider.async_get_usercodes()
+    assert [(r.reason, r.exception_class) for r in history.records] == [
+        (Reason.SERVICE_FAILED, "HomeAssistantError"),
+        (Reason.SERVICE_FAILED, "ServiceValidationError"),
     ]
     assert "SECRET" not in repr(history.records)
 

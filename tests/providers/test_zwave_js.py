@@ -18,7 +18,13 @@ from zwave_js_server.event import Event
 from zwave_js_server.exceptions import BaseZwaveJSServerError, FailedZWaveCommand
 
 from custom_components.keymaster.const import ATTR_NODE_ID, DOMAIN
-from custom_components.keymaster.failure_history import Reason, get_history, start_history
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers import (
     create_provider,
     get_provider_class_for_lock,
@@ -183,6 +189,25 @@ async def test_failure_history_for_disconnected_write(zwave_provider, mock_hass)
     assert history.records[0].reason == Reason.DISCONNECTED
     assert history.records[0].slot == 1
     assert "SECRET_PIN" not in repr(history.records)
+
+
+@pytest.mark.parametrize("credential_mode", [False, True])
+async def test_bulk_read_is_cache_only(zwave_provider, mock_hass, mock_zwave_node, credential_mode):
+    """Cached Z-Wave slot lists cannot establish recovery from a device read failure."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    zwave_provider._node = mock_zwave_node
+    zwave_provider._uses_credential_cc = credential_mode
+    mock_zwave_node.access_control.get_users_cached = AsyncMock(return_value=[])
+    mock_zwave_node.access_control.get_all_credentials_cached = AsyncMock(return_value=[])
+    with (
+        patch("custom_components.keymaster.providers.zwave_js.get_usercodes", return_value=[]),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        assert await zwave_provider.async_get_usercodes() == []
+    assert attempt.cached_only
 
 
 @pytest.mark.parametrize("credential_mode", [False, True])

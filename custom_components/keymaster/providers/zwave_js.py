@@ -804,6 +804,7 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 )
                 return []
 
+            self._record_cached_read()
             credentials_by_user: dict[int, list[Any]] = {}
             for credential in credentials:
                 if credential.type == UserCredentialType.PIN_CODE:
@@ -828,6 +829,7 @@ class ZWaveJSLockProvider(BaseLockProvider):
             )
             return []
 
+        self._record_cached_read()
         # Convert Z-Wave JS CodeSlots to our platform-agnostic CodeSlot
         result: list[CodeSlot] = []
         for zw_slot in zwave_codes:
