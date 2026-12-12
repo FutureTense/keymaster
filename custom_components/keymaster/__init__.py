@@ -42,6 +42,7 @@ from .const import (
 )
 from .coordinator import KeymasterCoordinator
 from .entry_setup import async_get_or_create_device, build_kmlock, normalize_config_data
+from .failure_history import clear_history, start_history
 from .large_lock_repairs import (
     async_clear_large_lock_ack,
     async_delete_large_lock_repair_issue,
@@ -170,20 +171,25 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     await async_setup_services(hass)
     await async_register_strategy_resource(hass)
 
-    coordinator = await _async_get_or_create_coordinator(hass)
-
-    device_registry = dr.async_get(hass)
-    async_get_or_create_device(device_registry, config_entry)
-
-    # _LOGGER.debug(f"[init async_setup_entry] device: {device}")
-
-    kmlock = build_kmlock(config_entry)
-
-    needs_update = config_entry.entry_id in coordinator.kmlocks
+    start_history(hass, config_entry.entry_id)
     try:
-        await coordinator.add_lock(kmlock=kmlock, update=needs_update)
-    except asyncio.exceptions.CancelledError as e:
-        _LOGGER.error("Timeout on add_lock. %s: %s", e.__class__.__qualname__, e)
+        coordinator = await _async_get_or_create_coordinator(hass)
+    except BaseException:
+        clear_history(hass, config_entry.entry_id)
+        raise
+
+    try:
+        device_registry = dr.async_get(hass)
+        async_get_or_create_device(device_registry, config_entry)
+        kmlock = build_kmlock(config_entry)
+        needs_update = config_entry.entry_id in coordinator.kmlocks
+        try:
+            await coordinator.add_lock(kmlock=kmlock, update=needs_update)
+        except asyncio.exceptions.CancelledError as e:
+            _LOGGER.error("Timeout on add_lock. %s: %s", e.__class__.__qualname__, e)
+    except BaseException:
+        clear_history(hass, config_entry.entry_id)
+        raise
 
     setup_failed = False
     try:
@@ -203,13 +209,18 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         config_entry.async_on_unload(config_entry.add_update_listener(update_listener))
     except BaseException:
         setup_failed = True
+        clear_history(hass, config_entry.entry_id)
         raise
     finally:
-        await _flush_pending_save_after_setup(
-            coordinator,
-            config_entry.entry_id,
-            setup_failed=setup_failed,
-        )
+        try:
+            await _flush_pending_save_after_setup(
+                coordinator,
+                config_entry.entry_id,
+                setup_failed=setup_failed,
+            )
+        except BaseException:
+            clear_history(hass, config_entry.entry_id)
+            raise
 
     return True
 
@@ -231,6 +242,8 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
             ]
         )
     )
+    if unload_ok:
+        clear_history(hass, config_entry.entry_id)
 
     if unload_ok and DOMAIN in hass.data and COORDINATOR in hass.data[DOMAIN]:
         coordinator: KeymasterCoordinator = hass.data[DOMAIN][COORDINATOR]
@@ -268,6 +281,7 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
 
 async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
     """Handle removal of an entry."""
+    clear_history(hass, config_entry.entry_id)
     try:
         async_delete_large_lock_repair_issue(hass, config_entry.entry_id)
         await async_clear_large_lock_ack(hass, config_entry.entry_id)

@@ -28,6 +28,7 @@ from custom_components.keymaster.const import (
     DEFAULT_AKUVOX_NON_PAGINATED_USER_LIST,
 )
 from custom_components.keymaster.exceptions import UsercodeReadError
+from custom_components.keymaster.failure_history import Operation, Reason
 from homeassistant.core import Event
 from homeassistant.exceptions import HomeAssistantError
 
@@ -357,6 +358,7 @@ class AkuvoxLockProvider(BaseLockProvider):
                 return_response=True,
             )
         except HomeAssistantError as err:
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(err))
             _LOGGER.error(
                 "[AkuvoxProvider] Failed to list users (page %s): %s: %s",
                 page,
@@ -366,6 +368,7 @@ class AkuvoxLockProvider(BaseLockProvider):
             return None
 
         if not isinstance(response, dict):
+            self._record_attempt_failure(Reason.MALFORMED_RESPONSE)
             _LOGGER.error("[AkuvoxProvider] Invalid list_users response (page %s)", page)
             return None
 
@@ -373,6 +376,7 @@ class AkuvoxLockProvider(BaseLockProvider):
         entity_response = response.get(self.lock_entity_id, response)
         users = entity_response.get("users") if isinstance(entity_response, dict) else None
         if not isinstance(users, list) or not all(_is_valid_user(user) for user in users):
+            self._record_attempt_failure(Reason.MALFORMED_RESPONSE)
             _LOGGER.error("[AkuvoxProvider] Invalid list_users response (page %s)", page)
             return None
         return cast(list[dict[str, Any]], users)
@@ -492,6 +496,7 @@ class AkuvoxLockProvider(BaseLockProvider):
         """
         snapshot = await self._async_list_users()
         if snapshot is None:
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ, fallback=True)
             raise UsercodeReadError("Unable to read Akuvox users")
         users, complete = snapshot
 
@@ -570,6 +575,9 @@ class AkuvoxLockProvider(BaseLockProvider):
                     self.redact_name(tagged_name),
                 )
             except HomeAssistantError as err:
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+                )
                 _LOGGER.error(
                     "[AkuvoxProvider] Failed to tag user '%s' for slot %d: %s: %s",
                     self.redact_name(original_name),
@@ -588,6 +596,7 @@ class AkuvoxLockProvider(BaseLockProvider):
             )
 
         if not complete:
+            self._record_failure(Operation.READ, Reason.INCOMPLETE_READ, fallback=True)
             raise UsercodeReadError("Akuvox user list is incomplete", observed=result)
 
         reported = {code_slot.slot_num for code_slot in result}
@@ -629,6 +638,9 @@ class AkuvoxLockProvider(BaseLockProvider):
         """
         snapshot = await self._async_list_users()
         if snapshot is None:
+            self._record_failure(
+                Operation.SET, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+            )
             _LOGGER.error(
                 "[AkuvoxProvider] Unable to read users before setting slot %s",
                 slot_num,
@@ -649,6 +661,9 @@ class AkuvoxLockProvider(BaseLockProvider):
                 break
 
         if not existing_device_id and not complete:
+            self._record_failure(
+                Operation.SET, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+            )
             _LOGGER.error(
                 "[AkuvoxProvider] Unable to set slot %s: user list incomplete",
                 slot_num,
@@ -664,6 +679,9 @@ class AkuvoxLockProvider(BaseLockProvider):
             else:
                 await self._async_add_user(tagged_name, code)
         except HomeAssistantError as err:
+            self._record_failure(
+                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+            )
             _LOGGER.error(
                 "[AkuvoxProvider] Failed to set usercode on slot %s: %s: %s",
                 slot_num,
@@ -682,6 +700,9 @@ class AkuvoxLockProvider(BaseLockProvider):
         """
         snapshot = await self._async_list_users()
         if snapshot is None:
+            self._record_failure(
+                Operation.CLEAR, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+            )
             _LOGGER.error(
                 "[AkuvoxProvider] Unable to read users before clearing slot %s",
                 slot_num,
@@ -699,6 +720,9 @@ class AkuvoxLockProvider(BaseLockProvider):
 
         if not target_device_id:
             if not complete:
+                self._record_failure(
+                    Operation.CLEAR, Reason.INCOMPLETE_READ, slot=slot_num, fallback=True
+                )
                 _LOGGER.error(
                     "[AkuvoxProvider] Unable to confirm slot %s is clear: user list incomplete",
                     slot_num,
@@ -713,6 +737,9 @@ class AkuvoxLockProvider(BaseLockProvider):
         try:
             await self._async_delete_user(target_device_id)
         except HomeAssistantError as err:
+            self._record_failure(
+                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+            )
             _LOGGER.error(
                 "[AkuvoxProvider] Failed to clear usercode from slot %s: %s: %s",
                 slot_num,

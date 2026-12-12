@@ -18,6 +18,14 @@ from custom_components.keymaster.const import (
     DEFAULT_REDACT_PIN_CODES,
     DEFAULT_REDACT_SLOT_NAMES,
 )
+from custom_components.keymaster.failure_history import (
+    Operation,
+    Phase,
+    Reason,
+    active_attempt,
+    current_attempt,
+    get_history,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -152,6 +160,48 @@ class BaseLockProvider(ABC):
     lock_config_entry_id: str | None = field(default=None, init=False)
     _connected: bool = field(default=False, init=False)
     _listeners: list[Callable[[], None]] = field(default_factory=list, init=False)
+
+    def _record_failure(
+        self,
+        operation: Operation,
+        reason: Reason,
+        *,
+        slot: int | None = None,
+        phase: Phase = Phase.OPERATION,
+        exception_type: type[BaseException] | None = None,
+        fallback: bool = False,
+    ) -> None:
+        """Record a controlled failure without retaining provider data."""
+        if history := get_history(self.hass, self.keymaster_config_entry.entry_id):
+            active = active_attempt()
+            if active is not None and active.history is not history:
+                return
+            attempt = current_attempt(history)
+            if fallback and attempt is not None and attempt.recorded:
+                return
+            history.fail(operation, reason, slot=slot, phase=phase, exception_type=exception_type)
+
+    def _record_attempt_failure(
+        self, reason: Reason, exception_type: type[BaseException] | None = None
+    ) -> None:
+        """Record a low-level failure using the current operation's ownership."""
+        history = get_history(self.hass, self.keymaster_config_entry.entry_id)
+        if history is not None and (attempt := current_attempt(history)) is not None:
+            history.fail(
+                attempt.operation, reason, slot=attempt.slot, exception_type=exception_type
+            )
+
+    def _record_cached_read(self) -> None:
+        """Mark that a read used cache only, rather than a successful retry."""
+        history = get_history(self.hass, self.keymaster_config_entry.entry_id)
+        if history is not None and (attempt := current_attempt(history)) is not None:
+            attempt.cached_only = True
+
+    def _record_cached_slots(self, slots: set[int]) -> None:
+        """Mark slots returned from cache during a mixed read."""
+        history = get_history(self.hass, self.keymaster_config_entry.entry_id)
+        if history is not None and (attempt := current_attempt(history)) is not None:
+            attempt.cached_slots.update(slots)
 
     @property
     @abstractmethod

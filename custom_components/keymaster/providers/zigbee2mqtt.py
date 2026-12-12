@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import LockDisconnected, LockOperationFailed
+from custom_components.keymaster.failure_history import Operation, Reason
 from homeassistant.components import mqtt
 from homeassistant.components.mqtt import DOMAIN as MQTT_DOMAIN, mqtt_config_entry_enabled
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -117,13 +118,16 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
     async def _async_publish(self, topic: str, payload: str) -> None:
         """Publish a message to MQTT with error handling."""
         if not mqtt_config_entry_enabled(self.hass):
+            self._record_attempt_failure(Reason.DISCONNECTED)
             raise LockDisconnected("MQTT integration config entry is not enabled")
 
         try:
             await mqtt.async_publish(self.hass, topic, payload, qos=1, retain=False)
         except OSError as err:
+            self._record_attempt_failure(Reason.DISCONNECTED, type(err))
             raise LockDisconnected(f"Failed to publish to MQTT: {err}") from err
         except HomeAssistantError as err:
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(err))
             raise LockOperationFailed(f"Failed to publish to MQTT: {err}") from err
 
     async def async_connect(self) -> bool:
@@ -335,6 +339,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
     async def async_get_usercodes(self) -> list[CodeSlot]:
         """Get all user codes from the Zigbee2MQTT lock."""
         if not self.base_topic:
+            self._record_failure(Operation.READ, Reason.DISCONNECTED)
             _LOGGER.error("[Zigbee2MQTTProvider] Not connected to lock")
             return []
 
@@ -360,10 +365,15 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         ]
 
         if missing_slots:
+            self._record_cached_slots(
+                set(range(slot_start, slot_start + slot_count)) - set(missing_slots)
+            )
             coros = [self._async_query_slot(i) for i in missing_slots]
             results = await asyncio.gather(*coros, return_exceptions=True)
             for slot_num, res in zip(missing_slots, results, strict=False):
                 self._handle_usercode_query_result(slot_num, res)
+        else:
+            self._record_cached_read()
 
         result: list[CodeSlot] = []
         for i in range(slot_start, slot_start + slot_count):
@@ -377,13 +387,37 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         match res:
             case CodeSlot():
                 self._usercodes_cache[slot_num] = res
+            case LockDisconnected():
+                cause = res.__cause__
+                self._record_failure(
+                    Operation.READ,
+                    Reason.DISCONNECTED,
+                    slot=slot_num,
+                    exception_type=type(cause) if cause is not None else type(res),
+                )
+                _LOGGER.warning("[Zigbee2MQTTProvider] Error querying slot %s: %s", slot_num, res)
+            case LockOperationFailed():
+                cause = res.__cause__
+                self._record_failure(
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    slot=slot_num,
+                    exception_type=type(cause) if cause is not None else type(res),
+                )
+                _LOGGER.warning("[Zigbee2MQTTProvider] Error querying slot %s: %s", slot_num, res)
             case HomeAssistantError():
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(res)
+                )
                 _LOGGER.warning(
                     "[Zigbee2MQTTProvider] Error querying slot %s: %s",
                     slot_num,
                     res,
                 )
             case Exception():
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(res)
+                )
                 _LOGGER.error(
                     "[Zigbee2MQTTProvider] Unexpected error querying slot %s: %s",
                     slot_num,
@@ -396,10 +430,16 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         """Get a specific user code from the lock cache."""
         return self._usercodes_cache.get(slot_num)
 
+    async def async_refresh_usercode(self, slot_num: int) -> CodeSlot | None:
+        """Return the cached code without marking a device read as recovered."""
+        self._record_cached_read()
+        return await self.async_get_usercode(slot_num)
+
     async def async_set_usercode(self, slot_num: int, code: str, name: str | None = None) -> bool:
         """Set user code on a slot."""
         set_topic = self.set_topic
         if not set_topic:
+            self._record_failure(Operation.SET, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.error("[Zigbee2MQTTProvider] Not connected to lock")
             return False
 
@@ -424,6 +464,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         """Clear user code from a slot."""
         set_topic = self.set_topic
         if not set_topic:
+            self._record_failure(Operation.CLEAR, Reason.DISCONNECTED, slot=slot_num)
             _LOGGER.error("[Zigbee2MQTTProvider] Not connected to lock")
             return False
 

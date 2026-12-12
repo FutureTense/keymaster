@@ -18,6 +18,13 @@ from zwave_js_server.event import Event
 from zwave_js_server.exceptions import BaseZwaveJSServerError, FailedZWaveCommand
 
 from custom_components.keymaster.const import ATTR_NODE_ID, DOMAIN
+from custom_components.keymaster.failure_history import (
+    FailureAttempt,
+    Operation,
+    Reason,
+    get_history,
+    start_history,
+)
 from custom_components.keymaster.providers import (
     create_provider,
     get_provider_class_for_lock,
@@ -170,6 +177,87 @@ def zwave_provider(mock_hass, mock_entity_registry, mock_device_registry, mock_c
         device_registry=mock_device_registry,
         entity_registry=mock_entity_registry,
     )
+
+
+async def test_failure_history_for_disconnected_write(zwave_provider, mock_hass):
+    """An unavailable Z-Wave node is recorded without retaining the PIN."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert not await zwave_provider.async_set_usercode(1, "SECRET_PIN")
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert history.records[0].reason == Reason.DISCONNECTED
+    assert history.records[0].slot == 1
+    assert "SECRET_PIN" not in repr(history.records)
+
+
+@pytest.mark.parametrize("credential_mode", [False, True])
+async def test_bulk_read_is_cache_only(zwave_provider, mock_hass, mock_zwave_node, credential_mode):
+    """Cached Z-Wave slot lists cannot establish recovery from a device read failure."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    zwave_provider._node = mock_zwave_node
+    zwave_provider._uses_credential_cc = credential_mode
+    mock_zwave_node.access_control.get_users_cached = AsyncMock(return_value=[])
+    mock_zwave_node.access_control.get_all_credentials_cached = AsyncMock(return_value=[])
+    with (
+        patch("custom_components.keymaster.providers.zwave_js.get_usercodes", return_value=[]),
+        FailureAttempt(history, Operation.READ) as attempt,
+    ):
+        assert await zwave_provider.async_get_usercodes() == []
+    assert attempt.cached_only
+
+
+@pytest.mark.parametrize("credential_mode", [False, True])
+async def test_forced_read_failure_records_slot(
+    zwave_provider, mock_hass, mock_zwave_node, credential_mode
+):
+    """Forced reads retain the slot and exception class without its message."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    zwave_provider._node = mock_zwave_node
+    mock_zwave_node.status = NodeStatus.ALIVE
+    zwave_provider._uses_credential_cc = credential_mode
+    mock_zwave_node.access_control.get_user = AsyncMock(
+        side_effect=BaseZwaveJSServerError("SECRET")
+    )
+    with patch(
+        "custom_components.keymaster.providers.zwave_js.get_usercode_from_node",
+        AsyncMock(side_effect=BaseZwaveJSServerError("SECRET")),
+    ):
+        assert await zwave_provider.async_refresh_usercode(2) is None
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    assert (history.records[0].slot, history.records[0].reason) == (2, Reason.SERVICE_FAILED)
+    assert history.records[0].exception_class == "BaseZwaveJSServerError"
+    assert "SECRET" not in repr(history.records)
+
+
+async def test_legacy_clear_verification_retains_server_error(
+    zwave_provider, mock_hass, mock_zwave_node
+):
+    """A server error while verifying clear is not reported as a mismatch."""
+    mock_hass.data = {}
+    start_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    history = get_history(mock_hass, zwave_provider.keymaster_config_entry.entry_id)
+    assert history is not None
+    zwave_provider._node = mock_zwave_node
+    mock_zwave_node.status = NodeStatus.ALIVE
+    with (
+        patch("custom_components.keymaster.providers.zwave_js.clear_usercode", AsyncMock()),
+        patch(
+            "custom_components.keymaster.providers.zwave_js.get_usercode",
+            side_effect=BaseZwaveJSServerError("SECRET"),
+        ),
+        FailureAttempt(history, Operation.CLEAR, 1),
+    ):
+        assert not await zwave_provider.async_clear_usercode(1)
+    assert len(history.records) == 1
+    assert history.records[0].reason == Reason.SERVICE_FAILED
+    assert history.records[0].exception_class == "BaseZwaveJSServerError"
+    assert "SECRET" not in repr(history.records)
 
 
 class TestZWaveJSLockProviderProperties:
@@ -857,6 +945,51 @@ class TestZWaveJSLockProviderCredentialCC:
         zwave_provider._node = mock_zwave_node
         zwave_provider._uses_credential_cc = True
         return zwave_provider, access_control
+
+    @pytest.mark.parametrize("operation", [Operation.SET, Operation.CLEAR])
+    async def test_verification_retains_server_error(
+        self, credential_provider, mock_hass, operation
+    ):
+        """A credential verification exception keeps its class without a duplicate mismatch."""
+        provider, access_control = credential_provider
+        mock_hass.data = {}
+        start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        assert history is not None
+        access_control.get_user = AsyncMock(side_effect=BaseZwaveJSServerError("SECRET"))
+        access_control.set_credential = AsyncMock(
+            return_value=FakeSetCredentialResult.ERROR_UNKNOWN
+        )
+        access_control.delete_credential = AsyncMock(return_value=FakeSetCredentialResult.OK)
+        access_control.delete_user = AsyncMock(return_value=FakeSetUserResult.OK)
+        with FailureAttempt(history, operation, 1):
+            if operation == Operation.SET:
+                assert not await provider.async_set_usercode(1, "1234")
+            else:
+                assert not await provider.async_clear_usercode(1)
+        assert len(history.records) == 1
+        assert (history.records[0].operation, history.records[0].reason) == (
+            operation,
+            Reason.SERVICE_FAILED,
+        )
+        assert history.records[0].exception_class == "BaseZwaveJSServerError"
+        assert "SECRET" not in repr(history.records)
+
+    async def test_verification_mismatch_remains_distinct(self, credential_provider, mock_hass):
+        """A successful verification read with mismatched data is not a service error."""
+        provider, access_control = credential_provider
+        mock_hass.data = {}
+        start_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        history = get_history(mock_hass, provider.keymaster_config_entry.entry_id)
+        assert history is not None
+        access_control.set_credential = AsyncMock(
+            return_value=FakeSetCredentialResult.ERROR_UNKNOWN
+        )
+        with FailureAttempt(history, Operation.SET, 1):
+            assert not await provider.async_set_usercode(1, "1234")
+        assert len(history.records) == 1
+        assert history.records[0].reason == Reason.VERIFICATION_FAILED
+        assert history.records[0].exception_class is None
 
     async def test_verify_credential_state_without_node(self, zwave_provider, monkeypatch):
         """Test credential state verification fails without a node."""

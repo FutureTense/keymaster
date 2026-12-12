@@ -87,6 +87,30 @@ Keymaster does not verify that assumption. Turn it off when the device returns
 users in pages. This setting has no effect on other providers. Failed or invalid
 reads still fail closed rather than treating slots as vacant.
 
+## Diagnostics
+
+In Home Assistant, open **Settings → Devices & services → Keymaster**, select
+the lock's integration entry, and choose **Download diagnostics** from its
+menu. The device page can also link to the entry's diagnostics.
+
+Keymaster's snapshot contains the selected lock's status, slot numbers,
+occupancy and PIN-presence booleans, schedule flags, and anonymized links to
+related locks. It omits PINs, names, credentials, precise access schedules,
+remaining-use counts, and raw provider responses. It includes up to 50 recent
+failure records with timestamps and controlled reasons. This history starts
+when the integration loads, is lost on reload, removal or restart, and is not
+an audit log.
+
+Lock states are limited to `locked`, `unlocked`, `locking`, `unlocking`, `open`,
+`opening`, `jammed`, `unknown`, and `unavailable`; door states are limited to
+`open`, `closed`, `on`, `off`, `unknown`, and `unavailable`. A missing entity or
+unrecognized state is reported as `null`, never as a raw vendor value.
+
+Home Assistant adds its own metadata to the download, including an opaque
+config-entry identifier in the filename, Keymaster repair-issue metadata for
+other entries, timezone, and installed custom-component versions. Review the
+download before sharing it.
+
 ## Development
 
 See the [fan-out guard architecture](docs/keymaster-fanout-architecture.md) for
