@@ -12,10 +12,12 @@ import pytest
 from custom_components.keymaster.const import CONF_REDACT_SLOT_NAMES
 from custom_components.keymaster.exceptions import UsercodeReadError
 from custom_components.keymaster.failure_history import (
+    Detail,
     FailureAttempt,
     Operation,
     Phase,
     Reason,
+    Step,
     get_history,
     start_history,
 )
@@ -78,7 +80,22 @@ def schlage_provider(mock_hass, mock_entity_registry, mock_device_registry, mock
     )
 
 
-async def test_failure_history_validation_and_rollback(schlage_provider, mock_hass):
+@pytest.mark.parametrize(
+    ("add_key", "add_detail", "restore_key", "restore_detail"),
+    [
+        (
+            "schlage_name_exists",
+            Detail.DUPLICATE_NAME,
+            "schlage_code_exists",
+            Detail.DUPLICATE_PIN,
+        ),
+        ("schlage_code_exists", Detail.DUPLICATE_PIN, "SECRET_UNKNOWN_KEY", None),
+        ("SECRET_UNKNOWN_KEY", None, "schlage_name_exists", Detail.DUPLICATE_NAME),
+    ],
+)
+async def test_failure_history_validation_and_rollback(
+    schlage_provider, mock_hass, *, add_key, add_detail, restore_key, restore_detail
+):
     """Record replacement validation and failed rollback separately without secrets."""
     mock_hass.data = {}
     start_history(mock_hass, schlage_provider.keymaster_config_entry.entry_id)
@@ -94,8 +111,18 @@ async def test_failure_history_validation_and_rollback(schlage_provider, mock_ha
             "_async_add_code",
             AsyncMock(
                 side_effect=[
-                    ServiceValidationError("SECRET_VALIDATION"),
-                    HomeAssistantError("SECRET_ROLLBACK"),
+                    ServiceValidationError(
+                        "SECRET_VALIDATION schlage_name_exists",
+                        translation_domain="schlage",
+                        translation_key=add_key,
+                        translation_placeholders={"name": "SECRET_NAME", "pin": "SECRET_PIN"},
+                    ),
+                    HomeAssistantError(
+                        "SECRET_ROLLBACK",
+                        translation_domain="schlage",
+                        translation_key=restore_key,
+                        translation_placeholders={"name": "SECRET_NAME", "id": "SECRET_ID"},
+                    ),
                 ]
             ),
         ),
@@ -107,7 +134,10 @@ async def test_failure_history_validation_and_rollback(schlage_provider, mock_ha
         Reason.VALIDATION_FAILED,
         Reason.ROLLBACK_FAILED,
     ]
-    assert history.records[-1].phase == Phase.ROLLBACK
+    assert [(r.step, r.phase, r.detail, r.exception_class) for r in history.records] == [
+        (Step.ADD, Phase.OPERATION, add_detail, "ServiceValidationError"),
+        (Step.RESTORE, Phase.ROLLBACK, restore_detail, "HomeAssistantError"),
+    ]
     assert "SECRET" not in repr(history.records)
 
 
@@ -121,6 +151,7 @@ async def test_failure_history_malformed_read_has_no_duplicate(schlage_provider,
     with FailureAttempt(history, Operation.SET, 1):
         assert not await schlage_provider.async_set_usercode(1, "SECRET_PIN")
     assert [record.reason for record in history.records] == [Reason.MALFORMED_RESPONSE]
+    assert history.records[0].step == Step.READ_CODES
     assert "SECRET" not in repr(history.records)
 
 

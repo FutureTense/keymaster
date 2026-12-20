@@ -2090,6 +2090,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             )
             code_slots[code_slot_num].synced = Synced.SYNCED
             code_slots[code_slot_num].last_code_set_at = utcnow()
+            code_slots[code_slot_num].last_accepted_operation = Operation.SET
             # Occupancy is unconfirmed until the next read reports the new code.
             code_slots[code_slot_num].lock_in_use = None
             code_slots[code_slot_num].pin_unreadable = False
@@ -2177,6 +2178,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             )
             kmlock.code_slots[code_slot_num].synced = Synced.DISCONNECTED
             kmlock.code_slots[code_slot_num].last_code_set_at = utcnow()
+            kmlock.code_slots[code_slot_num].last_accepted_operation = Operation.CLEAR
             kmlock.code_slots[code_slot_num].lock_in_use = None
             kmlock.code_slots[code_slot_num].pin_unreadable = False
             kmlock.masked_code_slots.discard(code_slot_num)
@@ -2753,6 +2755,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
 
         read_succeeded = False
         read_attempt: Attempt | None = None
+        read_started_at = None
         if self._should_skip_pin_reads(kmlock):
             usercodes = [
                 CodeSlot(
@@ -2763,6 +2766,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 for slot_num, kmslot in (kmlock.code_slots or {}).items()
             ]
         else:
+            read_started_at = utcnow()
             with FailureAttempt(history, Operation.READ) as read_attempt:
                 try:
                     usercodes = await kmlock.provider.async_get_usercodes()
@@ -2793,7 +2797,11 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         last_failure = history.records[-1] if history and history.records else None
         last_count = last_failure.count if last_failure else None
         await self._update_code_slots(
-            kmlock=kmlock, usercodes=usercodes, history=history, read_attempt=read_attempt
+            kmlock=kmlock,
+            usercodes=usercodes,
+            history=history,
+            read_attempt=read_attempt,
+            read_started_at=read_started_at,
         )
         if (
             read_succeeded
@@ -2859,6 +2867,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         usercodes: list[CodeSlot],
         history: FailureHistory | None = None,
         read_attempt: Attempt | None = None,
+        read_started_at: dt | None = None,
     ) -> None:
         """Update the code slots for a keymaster lock."""
         # Check active status of code slots and set/clear PINs on Z-Wave JS Lock
@@ -2872,6 +2881,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 usercode_slot=usercode_slot,
                 history=history,
                 read_attempt=read_attempt,
+                read_started_at=read_started_at,
             )
 
         # Retry OUT_OF_SYNC slots not covered by provider usercodes.
@@ -2961,6 +2971,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         usercode_slot: CodeSlot,
         history: FailureHistory | None = None,
         read_attempt: Attempt | None = None,
+        read_started_at: dt | None = None,
     ) -> None:
         """Sync a usercode from the lock."""
         code_slot_num: int = usercode_slot.slot_num
@@ -2972,6 +2983,13 @@ class KeymasterCoordinator(DataUpdateCoordinator):
 
         if not km_code_slot:
             return
+
+        if (
+            read_started_at is not None
+            and read_attempt is not None
+            and not (read_attempt.cached_only or code_slot_num in read_attempt.cached_slots)
+        ):
+            self._record_occupancy_observation(km_code_slot, usercode_slot, read_started_at)
 
         # Import name from lock when the keymaster slot has no name yet
         if km_code_slot.name is None and usercode_slot.name:
@@ -2989,6 +3007,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             and not self._should_skip_pin_reads(kmlock)
         ):
             if code_slot_num not in kmlock.masked_code_slots:
+                refresh_started_at = utcnow()
                 with FailureAttempt(history, Operation.READ, code_slot_num) as attempt:
                     refreshed = await kmlock.provider.async_refresh_usercode(code_slot_num)
                     if attempt.cached_only and read_attempt is not None:
@@ -3000,6 +3019,8 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                         and not attempt.cached_only
                     ):
                         history.success(Operation.READ, code_slot_num)
+                if refreshed is not None and not attempt.cached_only:
+                    self._record_occupancy_observation(km_code_slot, refreshed, refresh_started_at)
                 if refreshed:
                     in_use = refreshed.in_use
                     if not _is_masked_code(refreshed.code):
@@ -3057,6 +3078,27 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 break
 
         await self._sync_pin(kmlock, code_slot_num, usercode or "")
+
+    @staticmethod
+    def _record_occupancy_observation(
+        slot: KeymasterCodeSlot,
+        report: CodeSlot,
+        read_started_at: dt,
+    ) -> None:
+        """Record actual read evidence, not reconciliation or command state."""
+        if not report.observed or (
+            slot.occupancy_observed_at is not None and read_started_at < slot.occupancy_observed_at
+        ):
+            return
+        slot.occupancy_observed_at = read_started_at
+        slot.observed_occupied = bool(report.in_use)
+        slot.observed_pin_readable = (
+            bool(report.code)
+            and not _is_masked_code(report.code)
+            and report.pin_readable is not False
+            if report.in_use
+            else None
+        )
 
     @staticmethod
     def _recover_stale_sync_operation(slot: KeymasterCodeSlot, code_slot_num: int) -> bool:

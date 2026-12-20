@@ -19,9 +19,11 @@ from custom_components.keymaster.const import (
     DEFAULT_REDACT_SLOT_NAMES,
 )
 from custom_components.keymaster.failure_history import (
+    Detail,
     Operation,
     Phase,
     Reason,
+    Step,
     active_attempt,
     current_attempt,
     get_history,
@@ -131,6 +133,9 @@ class CodeSlot:
     code: str | None = None
     in_use: bool = False
     name: str | None = None
+    # Diagnostic provenance; neither flag changes reconciliation.
+    observed: bool = field(default=True, compare=False, repr=False)
+    pin_readable: bool | None = field(default=None, compare=False, repr=False)
 
 
 # Type alias for lock event callbacks (async)
@@ -170,6 +175,8 @@ class BaseLockProvider(ABC):
         phase: Phase = Phase.OPERATION,
         exception_type: type[BaseException] | None = None,
         fallback: bool = False,
+        step: Step | None = None,
+        detail: Detail | None = None,
     ) -> None:
         """Record a controlled failure without retaining provider data."""
         if history := get_history(self.hass, self.keymaster_config_entry.entry_id):
@@ -179,28 +186,46 @@ class BaseLockProvider(ABC):
             attempt = current_attempt(history)
             if fallback and attempt is not None and attempt.recorded:
                 return
-            history.fail(operation, reason, slot=slot, phase=phase, exception_type=exception_type)
+            history.fail(
+                operation,
+                reason,
+                slot=slot,
+                phase=phase,
+                exception_type=exception_type,
+                step=step,
+                detail=detail,
+            )
 
     def _record_attempt_failure(
-        self, reason: Reason, exception_type: type[BaseException] | None = None
+        self,
+        reason: Reason,
+        exception_type: type[BaseException] | None = None,
+        *,
+        step: Step | None = None,
     ) -> None:
         """Record a low-level failure using the current operation's ownership."""
         history = get_history(self.hass, self.keymaster_config_entry.entry_id)
         if history is not None and (attempt := current_attempt(history)) is not None:
             history.fail(
-                attempt.operation, reason, slot=attempt.slot, exception_type=exception_type
+                attempt.operation,
+                reason,
+                slot=attempt.slot,
+                exception_type=exception_type,
+                step=step,
             )
 
     def _record_cached_read(self) -> None:
         """Mark that a read used cache only, rather than a successful retry."""
         history = get_history(self.hass, self.keymaster_config_entry.entry_id)
-        if history is not None and (attempt := current_attempt(history)) is not None:
+        attempt = active_attempt()
+        if attempt is not None and attempt.history is history:
             attempt.cached_only = True
 
     def _record_cached_slots(self, slots: set[int]) -> None:
         """Mark slots returned from cache during a mixed read."""
         history = get_history(self.hass, self.keymaster_config_entry.entry_id)
-        if history is not None and (attempt := current_attempt(history)) is not None:
+        attempt = active_attempt()
+        if attempt is not None and attempt.history is history:
             attempt.cached_slots.update(slots)
 
     @property
@@ -230,6 +255,8 @@ class BaseLockProvider(ABC):
         """Get all user codes from the lock.
 
         Returns a list of CodeSlot objects representing the lock's code slots.
+        Mark cached reads/slots with the recorder helpers, or set
+        ``observed=False`` if a slot is inferred rather than read.
 
         Raises:
             UsercodeReadError: The code list could not be read completely.

@@ -98,6 +98,8 @@ def _topology(hass: HomeAssistant, selected: ConfigEntry) -> dict[str, Any]:
 
 def _slot(slot: KeymasterCodeSlot, masked: bool, has_parent: bool) -> dict[str, Any]:
     """Serialize only safe slot fields."""
+    accepted_at = slot.last_code_set_at
+    observed_at = slot.occupancy_observed_at
     return {
         "number": slot.number,
         "enabled": slot.enabled,
@@ -121,7 +123,16 @@ def _slot(slot: KeymasterCodeSlot, masked: bool, has_parent: bool) -> dict[str, 
             }
             for day, settings in sorted((slot.accesslimit_day_of_week or {}).items())
         ],
-        "last_code_set_at": slot.last_code_set_at.isoformat() if slot.last_code_set_at else None,
+        "last_code_set_at": accepted_at.isoformat() if accepted_at is not None else None,
+        "last_accepted_operation": slot.last_accepted_operation.value
+        if slot.last_accepted_operation is not None
+        else None,
+        "occupancy_observed_at": observed_at.isoformat() if observed_at is not None else None,
+        "observed_occupied": slot.observed_occupied,
+        "observed_pin_readable": slot.observed_pin_readable,
+        "post_write_occupied": slot.observed_occupied
+        if accepted_at is not None and observed_at is not None and observed_at > accepted_at
+        else None,
         "sync_op_started_at": slot.sync_op_started_at.isoformat()
         if slot.sync_op_started_at
         else None,
@@ -226,6 +237,8 @@ async def async_get_config_entry_diagnostics(
                     "slot": record.slot,
                     "reason": record.reason.value,
                     "phase": record.phase.value,
+                    "step": record.step.value if record.step is not None else None,
+                    "detail": record.detail.value if record.detail is not None else None,
                     "exception_class": record.exception_class,
                     "first_seen": record.first_seen.isoformat(),
                     "last_seen": record.last_seen.isoformat(),

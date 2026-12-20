@@ -652,6 +652,7 @@ class TestZWaveJSLockProviderUsercodes:
 
         assert result is not None
         assert result.code == "9999"
+        assert not result.observed
 
     async def test_get_usercode_from_node_error(self, zwave_provider, mock_zwave_node):
         """Test get_usercode_from_node handles errors gracefully."""

@@ -50,6 +50,23 @@ class Phase(StrEnum):
     ROLLBACK = "rollback"
 
 
+class Step(StrEnum):
+    """Controlled steps within an operation."""
+
+    READ_CODES = "read_codes"
+    DELETE = "delete"
+    ADD = "add"
+    UPDATE = "update"
+    RESTORE = "restore"
+
+
+class Detail(StrEnum):
+    """Controlled refinements of a failure reason."""
+
+    DUPLICATE_NAME = "duplicate_name"
+    DUPLICATE_PIN = "duplicate_pin"
+
+
 @dataclass(slots=True)
 class Failure:
     """A failure record containing no raw provider data or exception."""
@@ -62,6 +79,8 @@ class Failure:
     first_seen: datetime
     last_seen: datetime
     count: int = 1
+    step: Step | None = None
+    detail: Detail | None = None
 
 
 class FailureHistory:
@@ -80,25 +99,41 @@ class FailureHistory:
         slot: int | None = None,
         phase: Phase = Phase.OPERATION,
         exception_type: type[BaseException] | None = None,
+        step: Step | None = None,
+        detail: Detail | None = None,
     ) -> None:
         """Record a failure without retaining its exception or context."""
         if not isinstance(operation, Operation) or not isinstance(reason, Reason):
             raise TypeError("Failure operation and reason must be controlled values")
         if not isinstance(phase, Phase) or (slot is not None and type(slot) is not int):
             raise TypeError("Invalid failure phase or slot")
+        if (step is not None and not isinstance(step, Step)) or (
+            detail is not None and not isinstance(detail, Detail)
+        ):
+            raise TypeError("Invalid failure step or detail")
         name = exception_type.__name__ if exception_type is not None else None
         now = utcnow()
         last = self.records[-1] if self.records else None
         if (
             self._open
             and last is not None
-            and (last.operation, last.slot, last.reason, last.phase, last.exception_class)
-            == (operation, slot, reason, phase, name)
+            and (
+                last.operation,
+                last.slot,
+                last.reason,
+                last.phase,
+                last.exception_class,
+                last.step,
+                last.detail,
+            )
+            == (operation, slot, reason, phase, name, step, detail)
         ):
             last.last_seen = now
             last.count += 1
         else:
-            self.records.append(Failure(operation, slot, reason, phase, name, now, now))
+            self.records.append(
+                Failure(operation, slot, reason, phase, name, now, now, step=step, detail=detail)
+            )
         self._open = True
         attempt = _active_attempt.get()
         if (
