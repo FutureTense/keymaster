@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self
 import weakref
 
 from .const import Synced
+from .failure_history import Operation
 
 if TYPE_CHECKING:
     from .autolock import AutolockTimer
@@ -76,6 +77,11 @@ class KeymasterCodeSlot:
     # Lock-reported occupancy and PIN readability from the latest sync.
     lock_in_use: bool | None = field(default=None, init=False, repr=False)
     pin_unreadable: bool = field(default=False, init=False, repr=False)
+    # Diagnostic readback is separate from the occupancy used for reconciliation.
+    last_accepted_operation: Operation | None = field(default=None, init=False, repr=False)
+    occupancy_observed_at: dt | None = field(default=None, init=False, repr=False)
+    observed_occupied: bool | None = field(default=None, init=False, repr=False)
+    observed_pin_readable: bool | None = field(default=None, init=False, repr=False)
 
     def __repr__(self) -> str:
         """Return representation with redactions applied if enabled."""
@@ -193,7 +199,7 @@ class KeymasterCodeSlotsDict(dict):
             return default
         return super().setdefault(key, default)
 
-    def __ior__(self, other: object) -> Self:  # type: ignore[misc]
+    def __ior__(self, other: object) -> Self:  # type: ignore[misc, unused-ignore]
         """In-place merge that routes through __setitem__."""
         self.update(other)
         return self

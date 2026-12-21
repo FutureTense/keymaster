@@ -11,10 +11,12 @@ from custom_components.keymaster.coordinator import KeymasterCoordinator
 from custom_components.keymaster.exceptions import UsercodeReadError
 from custom_components.keymaster.failure_history import (
     HISTORY_LIMIT,
+    Detail,
     FailureAttempt,
     FailureHistory,
     Operation,
     Reason,
+    Step,
     clear_history,
     get_history,
     start_history,
@@ -67,6 +69,25 @@ async def test_eviction_and_isolation(hass: HomeAssistant) -> None:
     assert not restarted.records
 
 
+async def test_failure_coalescing_includes_step_and_detail() -> None:
+    """The same reason can represent distinct failing steps or details."""
+    history = FailureHistory()
+    for step, detail in (
+        (Step.ADD, Detail.DUPLICATE_NAME),
+        (Step.ADD, Detail.DUPLICATE_NAME),
+        (Step.ADD, Detail.DUPLICATE_PIN),
+        (Step.ADD, None),
+        (Step.UPDATE, None),
+    ):
+        history.fail(Operation.SET, Reason.VALIDATION_FAILED, slot=1, step=step, detail=detail)
+    assert [(r.step, r.detail, r.count) for r in history.records] == [
+        (Step.ADD, Detail.DUPLICATE_NAME, 2),
+        (Step.ADD, Detail.DUPLICATE_PIN, 1),
+        (Step.ADD, None, 1),
+        (Step.UPDATE, None, 1),
+    ]
+
+
 async def test_concurrent_attempts_do_not_consume_each_others_failure() -> None:
     """Concurrent failures remain associated with their originating attempt."""
     history = FailureHistory()
@@ -108,6 +129,10 @@ async def test_history_rejects_uncontrolled_fields() -> None:
         history.fail(Operation.READ, "SECRET_REASON")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         history.fail(Operation.READ, Reason.INCOMPLETE_READ, slot="SECRET_SLOT")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        history.fail(Operation.READ, Reason.INCOMPLETE_READ, step="SECRET_STEP")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        history.fail(Operation.READ, Reason.INCOMPLETE_READ, detail="SECRET_DETAIL")  # type: ignore[arg-type]
     assert not history.records
 
 

@@ -31,7 +31,7 @@ from zwave_js_server.util.lock import (
 from zwave_js_server.util.node import dump_node_state
 
 from custom_components.keymaster.const import ATTR_NODE_ID, LockMethod
-from custom_components.keymaster.failure_history import Operation, Reason
+from custom_components.keymaster.failure_history import Operation, Reason, Step
 from homeassistant.components.lock import LockState
 from homeassistant.components.zwave_js import ZWAVE_JS_NOTIFICATION_EVENT
 from homeassistant.components.zwave_js.const import ATTR_PARAMETERS, DOMAIN as ZWAVE_JS_DOMAIN
@@ -771,7 +771,7 @@ class ZWaveJSLockProvider(BaseLockProvider):
             user = await node.access_control.get_user(slot_num)
             credentials = await node.access_control.get_credentials(slot_num)
         except BaseZwaveJSServerError as e:
-            self._record_attempt_failure(Reason.SERVICE_FAILED, type(e))
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(e), step=Step.READ_CODES)
             _LOGGER.debug(
                 "[ZWaveJSProvider] Verify failed for slot %s: %s",
                 slot_num,
@@ -797,7 +797,12 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 users = await node.access_control.get_users_cached()
                 credentials = await node.access_control.get_all_credentials_cached()
             except BaseZwaveJSServerError as e:
-                self._record_failure(Operation.READ, Reason.SERVICE_FAILED, exception_type=type(e))
+                self._record_failure(
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    exception_type=type(e),
+                    step=Step.READ_CODES,
+                )
                 _LOGGER.error(
                     "[ZWaveJSProvider] Failed to get credentials: %s: %s",
                     e.__class__.__qualname__,
@@ -822,7 +827,9 @@ class ZWaveJSLockProvider(BaseLockProvider):
         try:
             zwave_codes = get_usercodes(node)
         except FailedZWaveCommand as e:
-            self._record_failure(Operation.READ, Reason.SERVICE_FAILED, exception_type=type(e))
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, exception_type=type(e), step=Step.READ_CODES
+            )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to get usercodes: %s: %s",
                 e.__class__.__qualname__,
@@ -912,7 +919,11 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 credentials = await node.access_control.get_credentials(slot_num)
             except BaseZwaveJSServerError as e:
                 self._record_failure(
-                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    slot=slot_num,
+                    exception_type=type(e),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.error(
                     "[ZWaveJSProvider] Failed to refresh credential for slot %s: %s: %s",
@@ -929,10 +940,16 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 slot_num=slot_num,
                 code=zw_slot[ZWAVEJS_ATTR_USERCODE] or None,
                 in_use=bool(zw_slot[ZWAVEJS_ATTR_IN_USE]),
+                # The helper reads ValueDB without proving the query updated it.
+                observed=False,
             )
         except BaseZwaveJSServerError as e:
             self._record_failure(
-                Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.READ,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.READ_CODES,
             )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to get usercode from node for slot %s: %s: %s",
@@ -981,7 +998,11 @@ class ZWaveJSLockProvider(BaseLockProvider):
             )
         except BaseZwaveJSServerError as e:
             self._record_failure(
-                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.SET,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.UPDATE,
             )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to set credential on slot %s: %s: %s",
@@ -1005,7 +1026,9 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 "[ZWaveJSProvider] Credential set verified post-op despite ERROR_UNKNOWN",
             )
         elif credential_result != SetCredentialResult.OK:
-            self._record_failure(Operation.SET, Reason.SERVICE_FAILED, slot=slot_num)
+            self._record_failure(
+                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, step=Step.UPDATE
+            )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to set credential on slot %s: %s",
                 slot_num,
@@ -1059,7 +1082,11 @@ class ZWaveJSLockProvider(BaseLockProvider):
             await set_usercode(node, slot_num, code)
         except BaseZwaveJSServerError as e:
             self._record_failure(
-                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.SET,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.UPDATE,
             )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to set usercode on slot %s: %s: %s",
@@ -1106,16 +1133,24 @@ class ZWaveJSLockProvider(BaseLockProvider):
                 slot_num,
             )
             if not _credential_delete_result_ok(credential_result, slot_num):
-                self._record_failure(Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num)
+                self._record_failure(
+                    Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, step=Step.DELETE
+                )
                 return False
 
             user_result = await node.access_control.delete_user(slot_num)
             if not _user_delete_result_ok(user_result, slot_num):
-                self._record_failure(Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num)
+                self._record_failure(
+                    Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, step=Step.DELETE
+                )
                 return False
         except BaseZwaveJSServerError as e:
             self._record_failure(
-                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.CLEAR,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.DELETE,
             )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to clear credential on slot %s: %s: %s",
@@ -1150,7 +1185,11 @@ class ZWaveJSLockProvider(BaseLockProvider):
             await clear_usercode(node, slot_num)
         except BaseZwaveJSServerError as e:
             self._record_failure(
-                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.CLEAR,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.DELETE,
             )
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to clear usercode on slot %s: %s: %s",
@@ -1201,7 +1240,7 @@ class ZWaveJSLockProvider(BaseLockProvider):
         try:
             usercode = get_usercode(node, slot_num)
         except BaseZwaveJSServerError as e:
-            self._record_attempt_failure(Reason.SERVICE_FAILED, type(e))
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(e), step=Step.READ_CODES)
             _LOGGER.error(
                 "[ZWaveJSProvider] Failed to verify clear on slot %s: %s: %s",
                 slot_num,

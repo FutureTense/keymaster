@@ -101,6 +101,33 @@ failure records with timestamps and controlled reasons. This history starts
 when the integration loads, is lost on reload, removal or restart, and is not
 an audit log.
 
+Each failure may identify a `step`: `read_codes` (including a user-list
+preflight or verification), `delete`, `add`, `update`, or `restore`. A Schlage
+add or restore may also have a `detail` of `duplicate_name` or `duplicate_pin`.
+Unknown steps and details are `null`. A restore failure still has phase
+`rollback` and reason `rollback_failed`. Consecutive failures with different
+steps or details are recorded separately.
+
+The slot field `last_code_set_at` is the time the provider last accepted a
+command, and `last_accepted_operation` says whether it was `set` or `clear`.
+Acceptance is not proof of a physical write. `occupancy_observed_at` marks
+the start of the read that last provided trustworthy occupancy for the slot.
+`observed_occupied` is `true` for occupied, `false` for vacant, and `null` if
+no such read has been observed. `post_write_occupied` uses the same values
+but is `null` until a read started after the last accepted command provides
+occupancy. An earlier vacancy remains historical; reusing a cache or filling
+in an unknown slot during a partial read does not give it a new timestamp.
+Zigbee2MQTT state messages and legacy Z-Wave JS ValueDB reads don't reliably
+establish freshness, so they don't supply occupancy evidence.
+`observed_pin_readable` is `true` or `false` for an occupied slot with a
+readable or masked/unavailable PIN, respectively; it is `null` otherwise.
+Neither occupancy nor readability means the PIN matches the configured PIN.
+The legacy `occupied`, `pin_unreadable`, and `masked` fields still reflect
+reconciliation state, which can use cached or inferred values.
+
+These fields are additive to diagnostics schema version `1`. They are
+runtime-only and downloads read cached data without refreshing the lock.
+
 Lock states are limited to `locked`, `unlocked`, `locking`, `unlocking`, `open`,
 `opening`, `jammed`, `unknown`, and `unavailable`; door states are limited to
 `open`, `closed`, `on`, `off`, `unknown`, and `unavailable`. A missing entity or

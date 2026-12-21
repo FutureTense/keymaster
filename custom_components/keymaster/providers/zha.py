@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -19,7 +19,7 @@ from custom_components.keymaster.const import (
     COORDINATOR,
     DOMAIN,
 )
-from custom_components.keymaster.failure_history import Operation, Reason
+from custom_components.keymaster.failure_history import Operation, Reason, Step
 from homeassistant.components.zha.const import DOMAIN as ZHA_DOMAIN
 from homeassistant.components.zha.helpers import get_zha_gateway_proxy
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -352,7 +352,12 @@ class ZHALockProvider(BaseLockProvider):
                     res = await cluster.get_pin_code(slot_num)
                 self._record_pin_read_success()
                 if res is None:
-                    self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
+                    self._record_failure(
+                        Operation.READ,
+                        Reason.MALFORMED_RESPONSE,
+                        slot=slot_num,
+                        step=Step.READ_CODES,
+                    )
                 _LOGGER.debug(
                     "Lock %s slot %s get_pin_code: %s",
                     self.lock_entity_id,
@@ -365,6 +370,7 @@ class ZHALockProvider(BaseLockProvider):
                     Reason.VERIFICATION_FAILED,
                     slot=slot_num,
                     exception_type=TimeoutError,
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.warning(
                     "Lock %s: timed out reading slot %s; using cache",
@@ -373,16 +379,20 @@ class ZHALockProvider(BaseLockProvider):
                 )
                 if self._record_pin_read_timeout():
                     result.extend(
-                        self._usercodes_cache.get(
-                            remaining_slot,
-                            CodeSlot(slot_num=remaining_slot, code=None, in_use=False),
+                        replace(
+                            self._usercodes_cache.get(remaining_slot, CodeSlot(remaining_slot)),
+                            observed=False,
                         )
                         for remaining_slot in range(slot_num, slot_start + slot_count)
                     )
                     return result
             except Exception as e:  # noqa: BLE001
                 self._record_failure(
-                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    slot=slot_num,
+                    exception_type=type(e),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.warning(
                     "Lock %s: could not read slot %s (%s); using cache",
@@ -395,7 +405,9 @@ class ZHALockProvider(BaseLockProvider):
             # field but no 'user_status'. The lock does not support get_pin_code;
             # treat this the same as a failed read and fall back to cache.
             if res is not None and hasattr(res, "status") and not hasattr(res, "user_status"):
-                self._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot_num)
+                self._record_failure(
+                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, step=Step.READ_CODES
+                )
                 _LOGGER.debug(
                     "Lock %s slot %s get_pin_code returned error response %s; using cache",
                     self.lock_entity_id,
@@ -405,14 +417,19 @@ class ZHALockProvider(BaseLockProvider):
                 res = None
 
             if res is None:
-                if slot_num in self._usercodes_cache:
-                    result.append(self._usercodes_cache[slot_num])
-                else:
-                    result.append(CodeSlot(slot_num=slot_num, code=None, in_use=False))
+                result.append(
+                    replace(
+                        self._usercodes_cache.get(slot_num, CodeSlot(slot_num)),
+                        observed=False,
+                    )
+                )
                 continue
 
-            if not self._is_valid_pin_response(res):
-                self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
+            observed = self._is_valid_pin_response(res)
+            if not observed:
+                self._record_failure(
+                    Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num, step=Step.READ_CODES
+                )
             user_status, pin_code = self._parse_pin_response(res)
             if user_status == DoorLock.UserStatus.Enabled:
                 # ZHA locks typically don't return PIN bytes on read (write-only
@@ -426,9 +443,18 @@ class ZHALockProvider(BaseLockProvider):
                     if slot_num in self._usercodes_cache
                     else None
                 )
-                slot = CodeSlot(slot_num=slot_num, code=effective_code, in_use=True)
+                slot = CodeSlot(
+                    slot_num=slot_num,
+                    code=effective_code,
+                    in_use=True,
+                    observed=observed,
+                    pin_readable=bool(pin_code),
+                )
             else:
-                slot = CodeSlot(slot_num=slot_num, code=None, in_use=False)
+                slot = CodeSlot(
+                    slot_num=slot_num,
+                    observed=observed and user_status == DoorLock.UserStatus.Available,
+                )
             self._usercodes_cache[slot_num] = slot
             result.append(slot)
 
@@ -506,6 +532,7 @@ class ZHALockProvider(BaseLockProvider):
                 Reason.VERIFICATION_FAILED,
                 slot=slot_num,
                 exception_type=TimeoutError,
+                step=Step.READ_CODES,
             )
             _LOGGER.warning(
                 "Lock %s: timed out reading slot %s; using cache",
@@ -513,10 +540,14 @@ class ZHALockProvider(BaseLockProvider):
                 slot_num,
             )
             self._record_pin_read_timeout()
-            return self._usercodes_cache.get(slot_num)
+            return self._unobserved_cached_slot(slot_num)
         except Exception as e:  # noqa: BLE001
             self._record_failure(
-                Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(e)
+                Operation.READ,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(e),
+                step=Step.READ_CODES,
             )
             _LOGGER.warning(
                 "Lock %s: could not read slot %s (%s); using cache",
@@ -524,22 +555,27 @@ class ZHALockProvider(BaseLockProvider):
                 slot_num,
                 e,
             )
-            return self._usercodes_cache.get(slot_num)
+            return self._unobserved_cached_slot(slot_num)
 
         # A ZCL DefaultResponse (e.g. UNSUP_CLUSTER_COMMAND) has a 'status'
         # field but no 'user_status'. Treat as failed read -> use cache.
         if hasattr(res, "status") and not hasattr(res, "user_status"):
-            self._record_failure(Operation.READ, Reason.SERVICE_FAILED, slot=slot_num)
+            self._record_failure(
+                Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, step=Step.READ_CODES
+            )
             _LOGGER.debug(
                 "Lock %s slot %s get_pin_code returned error response %s; using cache",
                 self.lock_entity_id,
                 slot_num,
                 res,
             )
-            return self._usercodes_cache.get(slot_num)
+            return self._unobserved_cached_slot(slot_num)
 
-        if not self._is_valid_pin_response(res):
-            self._record_failure(Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num)
+        observed = self._is_valid_pin_response(res)
+        if not observed:
+            self._record_failure(
+                Operation.READ, Reason.MALFORMED_RESPONSE, slot=slot_num, step=Step.READ_CODES
+            )
         user_status, pin_code = self._parse_pin_response(res)
         if user_status == DoorLock.UserStatus.Enabled:
             # ZHA locks typically don't return PIN bytes on read (write-only
@@ -550,11 +586,25 @@ class ZHALockProvider(BaseLockProvider):
             effective_code = pin_code or (
                 self._usercodes_cache[slot_num].code if slot_num in self._usercodes_cache else None
             )
-            slot = CodeSlot(slot_num=slot_num, code=effective_code, in_use=True)
+            slot = CodeSlot(
+                slot_num=slot_num,
+                code=effective_code,
+                in_use=True,
+                observed=observed,
+                pin_readable=bool(pin_code),
+            )
         else:
-            slot = CodeSlot(slot_num=slot_num, code=None, in_use=False)
+            slot = CodeSlot(
+                slot_num=slot_num,
+                observed=observed and user_status == DoorLock.UserStatus.Available,
+            )
         self._usercodes_cache[slot_num] = slot
         return slot
+
+    def _unobserved_cached_slot(self, slot_num: int) -> CodeSlot | None:
+        """Return cached reconciliation data without claiming a device read."""
+        slot = self._usercodes_cache.get(slot_num)
+        return replace(slot, observed=False) if slot is not None else None
 
     async def async_set_usercode(self, slot_num: int, code: str, name: str | None = None) -> bool:
         """Set user code on ZHA lock."""
@@ -589,7 +639,11 @@ class ZHALockProvider(BaseLockProvider):
             )
         except Exception as err:
             self._record_failure(
-                Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+                Operation.SET,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(err),
+                step=Step.UPDATE,
             )
             _LOGGER.exception(
                 "Error setting user code on lock %s slot %s",
@@ -616,7 +670,9 @@ class ZHALockProvider(BaseLockProvider):
                 if s_num != slot_num
             )
             if duplicate_elsewhere:
-                self._record_failure(Operation.SET, Reason.VALIDATION_FAILED, slot=slot_num)
+                self._record_failure(
+                    Operation.SET, Reason.VALIDATION_FAILED, slot=slot_num, step=Step.UPDATE
+                )
                 _LOGGER.warning(
                     "Lock %s slot %s set_pin_code returned status %s "
                     "(Duplicate PIN); code already exists in another slot",
@@ -645,7 +701,7 @@ class ZHALockProvider(BaseLockProvider):
             slot_num,
             status,
         )
-        self._record_failure(Operation.SET, Reason.SERVICE_FAILED, slot=slot_num)
+        self._record_failure(Operation.SET, Reason.SERVICE_FAILED, slot=slot_num, step=Step.UPDATE)
         return False
 
     async def async_clear_usercode(self, slot_num: int) -> bool:
@@ -668,7 +724,9 @@ class ZHALockProvider(BaseLockProvider):
             if status is None and isinstance(result, list | tuple) and len(result) > 0:
                 status = result[0]
             if status is not None and status != 0:
-                self._record_failure(Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num)
+                self._record_failure(
+                    Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, step=Step.DELETE
+                )
                 _LOGGER.error(
                     "Lock %s slot %s clear_pin_code rejected: status %s",
                     self.lock_entity_id,
@@ -683,7 +741,11 @@ class ZHALockProvider(BaseLockProvider):
             )
         except Exception as err:
             self._record_failure(
-                Operation.CLEAR, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(err)
+                Operation.CLEAR,
+                Reason.SERVICE_FAILED,
+                slot=slot_num,
+                exception_type=type(err),
+                step=Step.DELETE,
             )
             _LOGGER.exception(
                 "Error clearing user code on lock %s slot %s",

@@ -34,6 +34,10 @@ def test_type_lookup_consistency():
         "sync_op_started_at",  # Transient runtime-only field (init=False)
         "lock_in_use",  # Transient runtime-only field (init=False)
         "pin_unreadable",  # Transient runtime-only field (init=False)
+        "last_accepted_operation",
+        "occupancy_observed_at",
+        "observed_occupied",
+        "observed_pin_readable",
         "_lock_ref",  # Transient runtime-only field (init=False)
         "_redact_slot_names_val",  # Transient runtime-only field (init=False)
         "_redact_pin_codes_val",  # Transient runtime-only field (init=False)

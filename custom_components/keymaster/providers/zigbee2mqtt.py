@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import logging
 from typing import TYPE_CHECKING, Any
 
 from custom_components.keymaster.const import CONF_SLOTS, CONF_START
 from custom_components.keymaster.exceptions import LockDisconnected, LockOperationFailed
-from custom_components.keymaster.failure_history import Operation, Reason
+from custom_components.keymaster.failure_history import Operation, Reason, Step
 from homeassistant.components import mqtt
 from homeassistant.components.mqtt import DOMAIN as MQTT_DOMAIN, mqtt_config_entry_enabled
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -115,19 +115,19 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         """Get the state topic dynamically."""
         return self.base_topic
 
-    async def _async_publish(self, topic: str, payload: str) -> None:
+    async def _async_publish(self, topic: str, payload: str, *, step: Step) -> None:
         """Publish a message to MQTT with error handling."""
         if not mqtt_config_entry_enabled(self.hass):
-            self._record_attempt_failure(Reason.DISCONNECTED)
+            self._record_attempt_failure(Reason.DISCONNECTED, step=step)
             raise LockDisconnected("MQTT integration config entry is not enabled")
 
         try:
             await mqtt.async_publish(self.hass, topic, payload, qos=1, retain=False)
         except OSError as err:
-            self._record_attempt_failure(Reason.DISCONNECTED, type(err))
+            self._record_attempt_failure(Reason.DISCONNECTED, type(err), step=step)
             raise LockDisconnected(f"Failed to publish to MQTT: {err}") from err
         except HomeAssistantError as err:
-            self._record_attempt_failure(Reason.SERVICE_FAILED, type(err))
+            self._record_attempt_failure(Reason.SERVICE_FAILED, type(err), step=step)
             raise LockOperationFailed(f"Failed to publish to MQTT: {err}") from err
 
     async def async_connect(self) -> bool:
@@ -325,7 +325,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
 
         try:
             payload = {"pin_code": {"user": slot_num}}
-            await self._async_publish(get_topic, json.dumps(payload))
+            await self._async_publish(get_topic, json.dumps(payload), step=Step.READ_CODES)
             return await asyncio.wait_for(fut, timeout=10.0)
         except TimeoutError as err:
             _LOGGER.error(
@@ -379,7 +379,8 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
         for i in range(slot_start, slot_start + slot_count):
             slot_data = self._usercodes_cache.get(i)
             if slot_data:
-                result.append(slot_data)
+                # Even a non-retained message resolving a query can contain republished cache.
+                result.append(replace(slot_data, observed=False))
         return result
 
     def _handle_usercode_query_result(self, slot_num: int, res: CodeSlot | BaseException) -> None:
@@ -394,6 +395,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
                     Reason.DISCONNECTED,
                     slot=slot_num,
                     exception_type=type(cause) if cause is not None else type(res),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.warning("[Zigbee2MQTTProvider] Error querying slot %s: %s", slot_num, res)
             case LockOperationFailed():
@@ -403,11 +405,16 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
                     Reason.SERVICE_FAILED,
                     slot=slot_num,
                     exception_type=type(cause) if cause is not None else type(res),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.warning("[Zigbee2MQTTProvider] Error querying slot %s: %s", slot_num, res)
             case HomeAssistantError():
                 self._record_failure(
-                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(res)
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    slot=slot_num,
+                    exception_type=type(res),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.warning(
                     "[Zigbee2MQTTProvider] Error querying slot %s: %s",
@@ -416,7 +423,11 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
                 )
             case Exception():
                 self._record_failure(
-                    Operation.READ, Reason.SERVICE_FAILED, slot=slot_num, exception_type=type(res)
+                    Operation.READ,
+                    Reason.SERVICE_FAILED,
+                    slot=slot_num,
+                    exception_type=type(res),
+                    step=Step.READ_CODES,
                 )
                 _LOGGER.error(
                     "[Zigbee2MQTTProvider] Unexpected error querying slot %s: %s",
@@ -451,7 +462,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
                 "pin_code": code,
             }
         }
-        await self._async_publish(set_topic, json.dumps(payload))
+        await self._async_publish(set_topic, json.dumps(payload), step=Step.UPDATE)
 
         self._usercodes_cache[slot_num] = CodeSlot(
             slot_num=slot_num,
@@ -476,7 +487,7 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
                 "pin_code": None,
             }
         }
-        await self._async_publish(set_topic, json.dumps(payload))
+        await self._async_publish(set_topic, json.dumps(payload), step=Step.DELETE)
 
         self._usercodes_cache[slot_num] = CodeSlot(
             slot_num=slot_num,
@@ -512,7 +523,9 @@ class Zigbee2MQTTLockProvider(BaseLockProvider):
             # Re-query the slot so the cache reflects the keypad-side change.
             get_topic = self.get_topic
             if get_topic:
-                await self._async_publish(get_topic, json.dumps({"pin_code": {"user": slot_num}}))
+                await self._async_publish(
+                    get_topic, json.dumps({"pin_code": {"user": slot_num}}), step=Step.READ_CODES
+                )
 
     def subscribe_lock_events(
         self, kmlock: KeymasterLock, callback: LockEventCallback

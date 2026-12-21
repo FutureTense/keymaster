@@ -527,6 +527,7 @@ class TestUsercodeOperations:
         assert len(result) == 3
         # Slot 1: Enabled with no PIN → should use cached code
         assert result[0] == CodeSlot(slot_num=1, code="1234", in_use=True)
+        assert result[0].observed and result[0].pin_readable is False
         # Slots 2 & 3: Available → empty
         assert result[1] == CodeSlot(slot_num=2, code=None, in_use=False)
         assert result[2] == CodeSlot(slot_num=3, code=None, in_use=False)
@@ -568,6 +569,7 @@ class TestUsercodeOperations:
         assert len(result) == 3
         # Slot 1 retrieved from cache
         assert result[0] == CodeSlot(slot_num=1, code="9999", in_use=True)
+        assert not any(slot.observed for slot in result)
         # Slots 2 & 3 return default empty
         assert result[1] == CodeSlot(slot_num=2, code=None, in_use=False)
         assert result[2] == CodeSlot(slot_num=3, code=None, in_use=False)
@@ -640,6 +642,7 @@ class TestUsercodeOperations:
 
         result = await provider.async_refresh_usercode(1)
         assert result == CodeSlot(slot_num=1, code="9876", in_use=True)
+        assert result.observed and result.pin_readable is False
         assert provider._usercodes_cache[1] == CodeSlot(slot_num=1, code="9876", in_use=True)
 
     async def test_refresh_usercode_default_response_uses_cache(self, provider, mock_zha_gateway):
@@ -660,6 +663,7 @@ class TestUsercodeOperations:
         result = await provider.async_refresh_usercode(1)
         # Cache preserved; RuntimeError routed to exception handler
         assert result == CodeSlot(slot_num=1, code="5555", in_use=True)
+        assert not result.observed
 
     async def test_set_usercode_success(self, provider, mock_zha_gateway):
         """Test set_usercode calls cluster directly and updates cache on success."""

@@ -1152,6 +1152,7 @@ class TestCoverageExtra:
             result = await provider.async_get_usercodes()
             assert len(result) == 6
             assert result[0] == CodeSlot(slot_num=1, code=None, in_use=False)
+            assert not result[0].observed
 
     async def test_get_usercodes_enabled_no_pin_resolves_future(self, provider, mock_hass):
         """Test that single pin update with user_enabled=True and no pin_code resolves future."""

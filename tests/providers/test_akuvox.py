@@ -12,6 +12,7 @@ from custom_components.keymaster.failure_history import (
     FailureAttempt,
     Operation,
     Reason,
+    Step,
     get_history,
     start_history,
 )
@@ -115,6 +116,43 @@ async def test_failed_page_records_one_specific_failure_per_attempt(provider, mo
     assert len(history.records) == 1
     assert history.records[0].reason == Reason.SERVICE_FAILED
     assert history.records[0].count == 2
+    assert "SECRET" not in repr(history.records)
+
+
+@pytest.mark.parametrize(
+    ("operation", "has_user", "list_failed", "expected_service", "step"),
+    [
+        (Operation.SET, False, True, "list_users", Step.READ_CODES),
+        (Operation.CLEAR, False, True, "list_users", Step.READ_CODES),
+        (Operation.SET, False, False, "add_user", Step.ADD),
+        (Operation.SET, True, False, "modify_user", Step.UPDATE),
+        (Operation.CLEAR, True, False, "delete_user", Step.DELETE),
+    ],
+)
+async def test_write_service_failure_step(
+    provider, mock_hass, *, operation, has_user, list_failed, expected_service, step
+):
+    """Keep the same reason while identifying which service failed."""
+    mock_hass.data = {}
+    entry = provider.keymaster_config_entry
+    entry.data[CONF_AKUVOX_NON_PAGINATED_USER_LIST] = True
+    start_history(mock_hass, entry.entry_id)
+    history = get_history(mock_hass, entry.entry_id)
+    assert history is not None
+    error = HomeAssistantError("SECRET_RAW_SERVICE_DATA")
+    users = [_make_user("SECRET_ID", "[KM:1] SECRET_NAME", "SECRET_PIN")] if has_user else []
+    mock_hass.services.async_call.side_effect = (
+        [error] if list_failed else [{"users": users}, error]
+    )
+    with FailureAttempt(history, operation, 1):
+        if operation is Operation.SET:
+            assert not await provider.async_set_usercode(1, "NEW_SECRET_PIN")
+        else:
+            assert not await provider.async_clear_usercode(1)
+    assert mock_hass.services.async_call.call_args.args == (AKUVOX_DOMAIN, expected_service)
+    assert [(r.operation, r.reason, r.step, r.exception_class) for r in history.records] == [
+        (operation, Reason.SERVICE_FAILED, step, "HomeAssistantError")
+    ]
     assert "SECRET" not in repr(history.records)
 
 
