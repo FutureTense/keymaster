@@ -4,6 +4,7 @@ test = [
     "aiohttp_cors",
     "aiousbwatcher",
     "asyncio_mqtt",
+    "habluetooth<10.0.0",
     "homeassistant",
     "pydispatcher",
     "pyserial",
