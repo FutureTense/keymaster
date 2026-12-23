@@ -1,6 +1,7 @@
 [dependency-groups]
 test = [
     # Additional HA ecosystem packages required by tests
+    "aiohasupervisor",
     "aiohttp_cors",
     "aiousbwatcher",
     "asyncio_mqtt",
@@ -11,7 +12,9 @@ test = [
     "voluptuous",
     "pyyaml",
     # Test dependencies for pytest
-    "pytest-homeassistant-custom-component>=0.13.375",
+    "pytest-cov",
+    "pytest-homeassistant>=2026.12.3",
+    "pytest-timeout",
     "pyudev",
     "serialx",
     "zeroconf",
@@ -80,7 +83,7 @@ log_level = "INFO"  # Set the logging level (DEBUG for verbose, INFO for normal,
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 timeout = 30
-addopts = "--cov=custom_components/keymaster --cov-report=xml -m 'not slow and not perf'"
+addopts = "-p pytest_homeassistant --cov=custom_components/keymaster --cov-report=xml -m 'not slow and not perf'"
 markers = [
     "slow: tests excluded from default CI because they are intentionally long-running",
     "perf: performance and high-volume smoke tests run only on demand or nightly",

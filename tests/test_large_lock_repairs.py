@@ -11,7 +11,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.keymaster import async_remove_entry, async_setup_entry, async_unload_entry
 from custom_components.keymaster.const import (

@@ -24,8 +24,8 @@ from typing import Any
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
 import pytest
-import pytest_homeassistant_custom_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+import pytest_homeassistant
+from pytest_homeassistant.common import MockConfigEntry
 from zwave_js_server.model.driver import Driver
 from zwave_js_server.model.node import Node
 from zwave_js_server.model.version import VersionInfo
@@ -112,7 +112,7 @@ def mock_provider(hass: HomeAssistant) -> MockProvider:
 def cleanup_keymaster_json():
     """Clean up keymaster JSON files before each test to prevent corruption."""
     # Find the testing_config directory from the installed package
-    testing_config = Path(pytest_homeassistant_custom_component.__file__).parent / "testing_config"
+    testing_config = Path(pytest_homeassistant.__file__).parent / "testing_config"
     json_dir = testing_config / "custom_components" / "keymaster" / "json_kmlocks"
     if json_dir.exists():
         shutil.rmtree(json_dir, ignore_errors=True)
@@ -124,7 +124,7 @@ def cleanup_keymaster_json():
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
-pytest_plugins = "pytest_homeassistant_custom_component"
+pytest_plugins = "pytest_homeassistant"
 
 
 @pytest.fixture(autouse=True)
