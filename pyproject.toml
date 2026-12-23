@@ -4,6 +4,7 @@ test = [
     "aiohttp_cors",
     "aiousbwatcher",
     "asyncio_mqtt",
+    "habluetooth<10.0.0",
     "homeassistant",
     "pydispatcher",
     "pyserial",
@@ -23,7 +24,7 @@ lint = [
     "mypy",
     "pylint",
     "pylint-per-file-ignores",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     "types-PyYAML",
 ]
 dev = [
