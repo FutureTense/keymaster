@@ -23,7 +23,7 @@ lint = [
     "mypy",
     "pylint",
     "pylint-per-file-ignores",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     "types-PyYAML",
 ]
 dev = [
